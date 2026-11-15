@@ -372,20 +372,27 @@ app.post("/verisae/ingles", (req, res) => {
   }
   let data = req.body;
 
-  if (
-    data.payload.sender.includes("plumb-all.com") &&
-    !data.payload.subject.includes("Cancel Work Order")
-  ) {
-    console.info("Web: Verisae (Ingles) email received.");
-    res.sendStatus(200);
+  const sender = data.payload?.sender ?? "";
+  const subject = data.payload?.subject ?? "";
 
-    events.emit("verisae-ingles", data);
-  } else {
-    const message = `Web: Verisae Webhook: Email not from us. From ${data.payload.sender}`;
+  if (!sender.includes("plumb-all.com")) {
+    const message = `Web: Verisae Webhook: Email not from us. From ${sender}`;
     console.error(message);
-    Sentry.captureException(message);
-    res.sendStatus(401);
+    Sentry.captureException(new Error(message));
+    return res.sendStatus(401);
   }
+
+  // Cancellations and reassignments mean the work order is no longer ours.
+  // There is nothing to post, so acknowledge them without raising an error.
+  if (/Cancel Work Order|Reassign WO/i.test(subject)) {
+    console.info(`Web: Verisae (Ingles) ignoring notice: ${subject}`);
+    return res.sendStatus(200);
+  }
+
+  console.info("Web: Verisae (Ingles) email received.");
+  res.sendStatus(200);
+
+  events.emit("verisae-ingles", data);
 });
 
 /**

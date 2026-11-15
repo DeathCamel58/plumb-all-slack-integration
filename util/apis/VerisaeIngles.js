@@ -2,6 +2,7 @@ import Contact from "../contact.js";
 import * as APICoordinator from "../APICoordinator.js";
 import HTMLParser from "node-html-parser";
 import events from "../events.js";
+import * as Sentry from "@sentry/node";
 
 /**
  * Processes a Verisae Ingles webhook
@@ -10,6 +11,17 @@ import events from "../events.js";
  * @constructor
  */
 async function AlertHandle(data) {
+  try {
+    await processAlert(data);
+  } catch (e) {
+    // The email layout changed or was not a new work order. Report it, as the
+    // webhook already answered 200 and nobody else would notice the lost alert.
+    console.error(`VerisaeIngles: Could not process email: ${e.message}`);
+    Sentry.captureException(e);
+  }
+}
+
+async function processAlert(data) {
   if (process.env.DEBUG === "TRUE") {
     console.log("VerisaeIngles: Data was");
     console.log(data);
