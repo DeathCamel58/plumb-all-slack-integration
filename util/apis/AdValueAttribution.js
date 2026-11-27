@@ -293,17 +293,20 @@ async function creditItem(client, item) {
       return;
     }
     if (rows === 0 && !(item.note && existingNote.includes(item.note))) {
-      await prisma.adValueAttribution.upsert({
-        where: { itemId: `legacy-${contact.id}` },
-        update: {},
-        create: {
-          itemId: `legacy-${contact.id}`,
-          itemKind: "legacy",
-          clientId: client.id,
-          contactKind: contact.kind,
-          contactId: contact.id,
-          value: existing,
-        },
+      // Two webhooks for the same client can get here at once. An upsert
+      // lost that race with a unique constraint error, so skip duplicates.
+      await prisma.adValueAttribution.createMany({
+        data: [
+          {
+            itemId: `legacy-${contact.id}`,
+            itemKind: "legacy",
+            clientId: client.id,
+            contactKind: contact.kind,
+            contactId: contact.id,
+            value: existing,
+          },
+        ],
+        skipDuplicates: true,
       });
     }
   }

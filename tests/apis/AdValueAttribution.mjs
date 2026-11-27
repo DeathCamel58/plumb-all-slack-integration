@@ -36,8 +36,17 @@ const attribution = {
     rows.push({ ...data });
     return data;
   }),
-  upsert: jest.fn(async ({ where, create }) => {
-    if (!rows.some((r) => r.itemId === where.itemId)) rows.push({ ...create });
+  createMany: jest.fn(async ({ data, skipDuplicates }) => {
+    for (const d of data) {
+      if (rows.some((r) => r.itemId === d.itemId)) {
+        if (skipDuplicates) continue;
+        const e = new Error("Unique constraint failed");
+        e.code = "P2002";
+        e.meta = { target: ["itemId"] };
+        throw e;
+      }
+      rows.push({ ...d });
+    }
   }),
   deleteMany: jest.fn(async ({ where }) => {
     rows = rows.filter((r) => !matches(r, where));
@@ -419,6 +428,37 @@ describe("crediting a paid invoice", () => {
 
     await creditInvoice(client(), invoice("repair", 2000, ["j1"]));
 
+    expect(lastCallValue("CAL1")).toBe(2150);
+  });
+
+  test("a concurrent webhook that already saved the starting value doesn't break the credit", async () => {
+    jobs.j1 = {
+      createdAt: new Date("2026-10-14T15:00:00Z"),
+      quoteId: null,
+      quotes: [],
+    };
+    searchCallByPhoneMock.mockResolvedValue([
+      call("CAL1", "2026-10-11T18:00:00-04:00", {
+        value: 150,
+        tags: [{ name: "invoice-paid" }],
+        note: "Client: x\nInvoice: https://jobber.example/invoices/diag",
+      }),
+    ]);
+    // The other webhook saves the starting value between our count and insert
+    attribution.count.mockImplementationOnce(async () => {
+      rows.push({
+        itemId: "legacy-CAL1",
+        itemKind: "legacy",
+        contactId: "CAL1",
+        value: 150,
+      });
+      return 0;
+    });
+
+    await creditInvoice(client(), invoice("repair", 2000, ["j1"]));
+
+    expect(sentryMock.captureException).not.toHaveBeenCalled();
+    expect(rows.filter((r) => r.itemId === "legacy-CAL1")).toHaveLength(1);
     expect(lastCallValue("CAL1")).toBe(2150);
   });
 
