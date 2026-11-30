@@ -2,6 +2,10 @@ import * as Sentry from "@sentry/node";
 import prisma from "../prismaClient.js";
 import { markCallNotALead } from "./CallRail.js";
 import { uploadConversionAdjustment } from "./GoogleAdsConversions.js";
+import {
+  assetTransactionId,
+  retractSupersededVersions,
+} from "./GoogleAdsAssetCallVersions.js";
 
 /**
  * Bad leads flagged in Slack.
@@ -42,7 +46,8 @@ const CONVERSION_KINDS = [
     model: () => prisma.googleAdsAssetCallValue,
     whereCall: (callId) => ({ callId }),
     key: (row) => ({ callId: row.callId }),
-    orderId: (row) => row.callId,
+    // The current version; earlier ones are retracted separately
+    orderId: (row) => assetTransactionId(row.callId, row.version),
     conversionActionId: () =>
       process.env.GOOGLE_ADS_ASSET_VALUE_CONVERSION_ACTION_ID,
   },
@@ -171,6 +176,31 @@ export async function markCallBadLead({ callId, trigger }) {
   for (const kind of CONVERSION_KINDS) {
     const status = await retractKind(kind, callId, validateOnly);
     if (status) conversions.push({ label: kind.label, status });
+  }
+
+  // Versions a changed call-asset value replaced, if they haven't been retracted yet
+  try {
+    const earlier = await retractSupersededVersions({
+      callId,
+      validateOnly,
+      ignoreDelay: true,
+    });
+    for (const version of earlier) {
+      conversions.push({
+        label: `call-asset earlier version ${version.transactionId}`,
+        status: version.status,
+      });
+    }
+  } catch (e) {
+    Sentry.captureException(e, { extra: { callId } });
+    console.error(
+      `CallRail Bad Lead: Failed to retract earlier call-asset versions for call ${callId}:`,
+      e,
+    );
+    conversions.push({
+      label: "call-asset earlier versions",
+      status: "failed",
+    });
   }
 
   console.log(

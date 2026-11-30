@@ -15,12 +15,14 @@ const assetModel = {
   update: jest.fn(),
   updateMany: jest.fn(),
 };
+const versionModel = { findMany: jest.fn(), update: jest.fn() };
 
 jest.unstable_mockModule("@sentry/node", () => sentryMock);
 jest.unstable_mockModule("../../util/prismaClient.js", () => ({
   default: {
     googleAdsClickConversion: clickModel,
     googleAdsAssetCallValue: assetModel,
+    googleAdsAssetCallVersion: versionModel,
   },
 }));
 jest.unstable_mockModule("../../util/apis/CallRail.js", () => ({
@@ -64,6 +66,7 @@ beforeEach(() => {
   assetModel.findFirst.mockResolvedValue(null);
   clickModel.updateMany.mockResolvedValue({ count: 1 });
   assetModel.updateMany.mockResolvedValue({ count: 1 });
+  versionModel.findMany.mockResolvedValue([]);
 });
 
 describe("callIdFromCallRailMessage", () => {
@@ -147,6 +150,74 @@ describe("markCallBadLead", () => {
     );
     expect(result.conversions).toEqual([
       { label: "call-asset value", status: "retracted" },
+    ]);
+  });
+
+  test("a call-asset value that changed is retracted by its current version's id", async () => {
+    const callId = nextCallId();
+    assetModel.findFirst.mockResolvedValue({
+      callId,
+      version: 3,
+      gclid: "Cj0-asset",
+      conversionDateTime: "2026-10-29T09:10:11-04:00",
+      uploadedAt: new Date(),
+      retractedAt: null,
+    });
+    uploadConversionAdjustmentMock.mockResolvedValue(true);
+
+    await markCallBadLead({ callId, trigger: "X reaction" });
+
+    expect(uploadConversionAdjustmentMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: `${callId}-v3`,
+        conversionActionId: ASSET_ACTION,
+      }),
+    );
+  });
+
+  test("earlier call-asset versions that weren't retracted yet go too, without waiting", async () => {
+    const callId = nextCallId();
+    assetModel.findFirst.mockResolvedValue({
+      callId,
+      version: 2,
+      gclid: "Cj0-asset",
+      conversionDateTime: "2026-10-29T09:10:11-04:00",
+      uploadedAt: new Date(),
+      retractedAt: null,
+    });
+    versionModel.findMany.mockResolvedValue([
+      {
+        callId,
+        version: 1,
+        transactionId: callId,
+        gclid: "Cj0-asset",
+        conversionDateTime: "2026-10-29T09:10:11-04:00",
+        retractedAt: null,
+      },
+    ]);
+    uploadConversionAdjustmentMock.mockResolvedValue(true);
+
+    const result = await markCallBadLead({ callId, trigger: "X reaction" });
+
+    expect(versionModel.findMany).toHaveBeenCalledWith({
+      where: {
+        retractedAt: null,
+        retractRequestedAt: { gte: expect.any(Date) },
+        callId,
+      },
+    });
+    expect(uploadConversionAdjustmentMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: callId,
+        adjustmentType: "RETRACTION",
+      }),
+    );
+    expect(result.conversions).toEqual([
+      { label: "call-asset value", status: "retracted" },
+      {
+        label: `call-asset earlier version ${callId}`,
+        status: "retracted",
+      },
     ]);
   });
 

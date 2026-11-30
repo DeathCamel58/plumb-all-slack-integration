@@ -490,9 +490,32 @@ model GoogleAdsAssetCallValue {
   restatedAt         DateTime?
   retractRequestedAt DateTime? // flagged a bad lead in Slack; restatements skip it from then on
   retractedAt        DateTime? // Google Ads accepted the RETRACTION
+  version            Int       @default(1) // current upload; version 1 is sent with callId as its transactionId, later ones as "<callId>-v<n>"
+  pendingVersion     Int? // set while a new version is being uploaded, so two webhooks can't both send
+  pendingAt          DateTime?
   createdAt          DateTime  @default(now())
 
   @@index([gclid])
+}
+
+// Earlier versions of a call-asset value. Google Ads books a restatement of a
+// conversion that already has a value as an extra conversion, so a changed
+// value is uploaded as a new version and the old one is retracted afterwards.
+model GoogleAdsAssetCallVersion {
+  callId             String
+  version            Int
+  transactionId      String // orderId of the retraction
+  gclid              String
+  conversionDateTime String
+  value              Decimal   @db.Decimal(12, 2)
+  uploadedAt         DateTime? // when this version was sent to Google Ads
+  retractRequestedAt DateTime // when a newer version replaced it
+  retractAfter       DateTime // earliest retraction: the newer version has had time to land
+  retractedAt        DateTime? // Google Ads accepted the RETRACTION
+  createdAt          DateTime  @default(now())
+
+  @@id([callId, version])
+  @@index([retractedAt, retractAfter])
 }
 
 // One row per form lead: every Google Ads lead form, and every website contact

@@ -14,15 +14,25 @@ const model = {
   create: jest.fn(),
   findUnique: jest.fn(),
   update: jest.fn(),
+  updateMany: jest.fn(),
   deleteMany: jest.fn(),
 };
+const versionModel = { create: jest.fn() };
+const prismaMock = {
+  googleAdsAssetCallValue: model,
+  googleAdsAssetCallVersion: versionModel,
+  $transaction: jest.fn(async (ops) => Promise.all(ops)),
+};
 
-const START_TIME = "2026-09-23T13:42:24.157-04:00";
-const EVENT_TS = "2026-09-23T13:42:24-04:00";
+// Relative to now, since a call older than Google's 90-day limit isn't uploaded
+const START_TIME = new Date(
+  Date.now() - 10 * 24 * 60 * 60 * 1000,
+).toISOString();
+const EVENT_TS = START_TIME.replace(/\.\d+Z$/, "Z");
 
 jest.unstable_mockModule("@sentry/node", () => sentryMock);
 jest.unstable_mockModule("../../util/prismaClient.js", () => ({
-  default: { googleAdsAssetCallValue: model },
+  default: prismaMock,
 }));
 jest.unstable_mockModule("../../util/apis/GoogleAdsClickTracking.js", () => ({
   STALE_CLAIM_MS: 10 * 60 * 1000,
@@ -85,6 +95,9 @@ describe("GoogleAdsAssetCallValues", () => {
 
   beforeEach(() => {
     for (const fn of Object.values(model)) fn.mockReset();
+    model.updateMany.mockResolvedValue({ count: 1 });
+    versionModel.create.mockReset();
+    prismaMock.$transaction.mockClear();
     uploadClickConversionMock.mockReset();
     uploadClickConversionMock.mockResolvedValue({
       success: true,
@@ -146,44 +159,199 @@ describe("GoogleAdsAssetCallValues", () => {
     expect(model.update).not.toHaveBeenCalled();
   });
 
-  test("Changed value → restatement against the stored conversionDateTime", async () => {
-    model.findUnique.mockResolvedValue(
-      storedRow({ conversionDateTime: "2026-09-20T08:00:00-04:00" }),
+  describe("a changed value", () => {
+    test("is uploaded as a new version at the new total, never restated", async () => {
+      model.findUnique.mockResolvedValue(storedRow());
+
+      await send(1250);
+
+      expect(uploadConversionAdjustmentMock).not.toHaveBeenCalled();
+      expect(uploadClickConversionMock).toHaveBeenCalledWith({
+        gclid: GCLID,
+        conversionDateTime: EVENT_TS,
+        transactionId: `${CALL_ID}-v2`,
+        conversionValue: 1250,
+        conversionActionId: ASSET_ACTION,
+      });
+    });
+
+    test("claims the current version before uploading", async () => {
+      model.findUnique.mockResolvedValue(storedRow());
+
+      await send(1250);
+
+      expect(model.updateMany).toHaveBeenCalledWith({
+        where: {
+          callId: CALL_ID,
+          version: 1,
+          OR: [
+            { pendingVersion: null },
+            { pendingAt: { lt: expect.any(Date) } },
+          ],
+        },
+        data: { pendingVersion: 2, pendingAt: expect.any(Date) },
+      });
+      expect(model.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        uploadClickConversionMock.mock.invocationCallOrder[0],
+      );
+    });
+
+    test("records the replaced version for retraction and moves the row to the new one", async () => {
+      model.findUnique.mockResolvedValue(storedRow());
+
+      await send(1250);
+
+      expect(versionModel.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          callId: CALL_ID,
+          version: 1,
+          transactionId: CALL_ID,
+          gclid: GCLID,
+          conversionDateTime: EVENT_TS,
+          value: "970.00",
+          retractRequestedAt: expect.any(Date),
+          retractAfter: expect.any(Date),
+        }),
+      });
+      expect(model.update).toHaveBeenCalledWith({
+        where: { callId: CALL_ID },
+        data: {
+          version: 2,
+          value: 1250,
+          uploadedAt: expect.any(Date),
+          requestId: "req-1",
+          restatedAt: expect.any(Date),
+          pendingVersion: null,
+          pendingAt: null,
+        },
+      });
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    test("never retracts the old version in the same call, so it's still there if the new one fails to land", async () => {
+      model.findUnique.mockResolvedValue(storedRow());
+
+      await send(1250);
+
+      expect(uploadConversionAdjustmentMock).not.toHaveBeenCalled();
+      const { retractAfter } = versionModel.create.mock.calls[0][0].data;
+      expect(retractAfter.getTime()).toBeGreaterThanOrEqual(
+        Date.now() + 59 * 60 * 1000,
+      );
+    });
+
+    test("waits until the replaced version is a day old before retracting it", async () => {
+      const justUploaded = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      model.findUnique.mockResolvedValue(
+        storedRow({ uploadedAt: justUploaded }),
+      );
+
+      await send(1250);
+
+      const { retractAfter } = versionModel.create.mock.calls[0][0].data;
+      expect(retractAfter.getTime()).toBeGreaterThanOrEqual(
+        justUploaded.getTime() + 25 * 60 * 60 * 1000,
+      );
+    });
+
+    test("a later change builds on the current version", async () => {
+      model.findUnique.mockResolvedValue(storedRow({ version: 2 }));
+
+      await send(1400);
+
+      expect(model.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ version: 2 }),
+          data: { pendingVersion: 3, pendingAt: expect.any(Date) },
+        }),
+      );
+      expect(uploadClickConversionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ transactionId: `${CALL_ID}-v3` }),
+      );
+      expect(versionModel.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          version: 2,
+          transactionId: `${CALL_ID}-v2`,
+        }),
+      });
+    });
+
+    test("to $0 uploads a $0 version", async () => {
+      model.findUnique.mockResolvedValue(storedRow());
+
+      await send(0);
+
+      expect(uploadClickConversionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ conversionValue: 0 }),
+      );
+    });
+
+    test.each([
+      [{ success: false, requestId: null, validateOnly: false }, "fails"],
+      [{ success: true, requestId: "r", validateOnly: true }, "is a dry run"],
+    ])(
+      "whose upload %o (%s) leaves the row alone and gives the claim back",
+      async (result) => {
+        model.findUnique.mockResolvedValue(storedRow());
+        uploadClickConversionMock.mockResolvedValue(result);
+
+        await send(1250);
+
+        expect(versionModel.create).not.toHaveBeenCalled();
+        expect(model.update).not.toHaveBeenCalled();
+        expect(model.updateMany).toHaveBeenLastCalledWith({
+          where: { callId: CALL_ID, pendingVersion: 2 },
+          data: { pendingVersion: null, pendingAt: null },
+        });
+      },
     );
 
-    await send(1250);
+    test("whose upload throws gives the claim back and is reported", async () => {
+      model.findUnique.mockResolvedValue(storedRow());
+      uploadClickConversionMock.mockRejectedValue(new Error("network"));
 
-    expect(uploadConversionAdjustmentMock).toHaveBeenCalledWith({
-      gclid: GCLID,
-      conversionDateTime: "2026-09-20T08:00:00-04:00",
-      adjustedValue: 1250,
-      orderId: CALL_ID,
-      conversionActionId: ASSET_ACTION,
+      await send(1250);
+
+      expect(model.updateMany).toHaveBeenLastCalledWith({
+        where: { callId: CALL_ID, pendingVersion: 2 },
+        data: { pendingVersion: null, pendingAt: null },
+      });
+      expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
     });
-    expect(uploadClickConversionMock).not.toHaveBeenCalled();
-    expect(model.update).toHaveBeenCalledWith({
-      where: { callId: CALL_ID },
-      data: { value: 1250, restatedAt: expect.any(Date) },
+
+    test("is skipped when someone else already holds the claim", async () => {
+      model.findUnique.mockResolvedValue(storedRow());
+      model.updateMany.mockResolvedValue({ count: 0 });
+
+      await send(1250);
+
+      expect(uploadClickConversionMock).not.toHaveBeenCalled();
+      expect(versionModel.create).not.toHaveBeenCalled();
     });
-  });
 
-  test("Changed to $0 → restated to 0", async () => {
-    model.findUnique.mockResolvedValue(storedRow());
+    test("seen by two webhooks at once is uploaded only once", async () => {
+      model.findUnique.mockResolvedValue(storedRow());
+      model.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValue({ count: 0 });
 
-    await send(0);
+      await Promise.all([send(1250), send(1250)]);
 
-    expect(uploadConversionAdjustmentMock).toHaveBeenCalledWith(
-      expect.objectContaining({ adjustedValue: 0 }),
-    );
-  });
+      expect(uploadClickConversionMock).toHaveBeenCalledTimes(1);
+      expect(versionModel.create).toHaveBeenCalledTimes(1);
+    });
 
-  test("Restatement fails → stored value left unchanged", async () => {
-    model.findUnique.mockResolvedValue(storedRow());
-    uploadConversionAdjustmentMock.mockResolvedValue(false);
+    test("on a call past Google's 90-day limit is not uploaded", async () => {
+      const old = new Date(Date.now() - 95 * 24 * 60 * 60 * 1000).toISOString();
+      model.findUnique.mockResolvedValue(
+        storedRow({ conversionDateTime: old }),
+      );
 
-    await send(1250);
+      await send(1250);
 
-    expect(model.update).not.toHaveBeenCalled();
+      expect(model.updateMany).not.toHaveBeenCalled();
+      expect(uploadClickConversionMock).not.toHaveBeenCalled();
+    });
   });
 
   test.each([
