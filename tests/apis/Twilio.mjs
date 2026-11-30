@@ -87,6 +87,7 @@ class VoiceResponse {
     }
 
     const parent = this;
+    parent.ops.push(["dial-options", options]);
     return {
       number(arg1, arg2) {
         if (arg2 === undefined) {
@@ -427,6 +428,122 @@ describe("Twilio", () => {
         expect.anything(),
       );
       expect(getUpload()[9]).toEqual({ from: "+15553334444" });
+    });
+  });
+
+  describe("outbound calls the customer doesn't answer", () => {
+    function afterDialRequest(status) {
+      return {
+        query: { to: "+15553334444" },
+        body: { DialCallStatus: status, From: "+15550001111" },
+      };
+    }
+
+    beforeEach(() => {
+      prismaMock.twilioNumber.findUnique.mockResolvedValue({
+        id: "+15550001111",
+        assignedEmployee: "U123",
+      });
+      sendMessageBlocksMock.mockResolvedValue({ ts: "1700000000.000100" });
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => "{}",
+        json: async () => ({ results: [] }),
+      });
+    });
+
+    test("the after-dial callback knows which customer was dialed", async () => {
+      const twiml = await Twilio.handleBridgeConfirm(
+        { query: { to: "+15553334444" }, body: { Digits: "1" } },
+        {},
+      );
+
+      expect(twiml).toContain(
+        "https://example.test/twilio/bridge/after-dial?to=%2B15553334444",
+      );
+    });
+
+    test("no answer is noted in the customer's existing thread", async () => {
+      prismaMock.twilioContact.findUnique.mockResolvedValue({
+        id: "+15553334444",
+        slackThreadId: "1699999999.000200",
+      });
+
+      const twiml = await Twilio.handleBridgeAfterDial(
+        afterDialRequest("no-answer"),
+        {},
+      );
+
+      expect(twiml).toContain("The customer did not answer");
+      const [text, blocks, , threadId, channel] =
+        sendMessageBlocksMock.mock.calls[0];
+      expect(text).toContain("<@U123>");
+      expect(text).toContain("no answer");
+      expect(threadId).toBe("1699999999.000200");
+      expect(channel).toBe("C123");
+      expect(blocks.some((b) => b.type === "actions")).toBe(false);
+      expect(prismaMock.twilioContact.upsert).not.toHaveBeenCalled();
+    });
+
+    test("with no thread yet, it posts with call and text buttons and saves the thread", async () => {
+      prismaMock.twilioContact.findUnique.mockResolvedValue(null);
+
+      await Twilio.handleBridgeAfterDial(afterDialRequest("busy"), {});
+
+      const [text, blocks, , threadId] = sendMessageBlocksMock.mock.calls[0];
+      expect(text).toContain("the line was busy");
+      expect(threadId).toBeUndefined();
+      expect(blocks.some((b) => b.type === "actions")).toBe(true);
+      expect(prismaMock.twilioContact.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            slackThreadId: "1700000000.000100",
+          }),
+        }),
+      );
+    });
+
+    test("an answered call isn't noted, since its recording is posted", async () => {
+      await Twilio.handleBridgeAfterDial(afterDialRequest("completed"), {});
+
+      expect(sendMessageBlocksMock).not.toHaveBeenCalled();
+    });
+
+    test("a Slack failure doesn't stop the employee's call from ending cleanly", async () => {
+      prismaMock.twilioContact.findUnique.mockResolvedValue(null);
+      sendMessageBlocksMock.mockRejectedValue(new Error("slack down"));
+      const errorSpy = jest
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+
+      const twiml = await Twilio.handleBridgeAfterDial(
+        afterDialRequest("failed"),
+        {},
+      );
+
+      expect(twiml).toContain("hangup");
+      expect(captureExceptionMock).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    test('a recording with duration "0" is skipped', async () => {
+      const res = { status: jest.fn(() => res), send: jest.fn() };
+
+      await Twilio.handleRecordingDone(
+        {
+          body: {
+            RecordingSid: "RE0",
+            CallSid: "CA0",
+            RecordingDuration: "0",
+            RecordingUrl: "https://api.twilio.test/recording",
+          },
+        },
+        res,
+      );
+
+      expect(callsFetchMock).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
     });
   });
 });

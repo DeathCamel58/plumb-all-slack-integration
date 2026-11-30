@@ -836,7 +836,7 @@ export async function handleBridgeConfirm(req, _res) {
     record: "record-from-answer-dual",
     recordingStatusCallback: `${process.env.WEB_URL}/twilio/recording-status`,
     recordingStatusCallbackMethod: "POST",
-    action: `${process.env.WEB_URL}/twilio/bridge/after-dial`,
+    action: `${process.env.WEB_URL}/twilio/bridge/after-dial?to=${encodeURIComponent(customer)}`,
     method: "POST",
   });
 
@@ -845,13 +845,104 @@ export async function handleBridgeConfirm(req, _res) {
   return twiml.toString();
 }
 
+const UNANSWERED_OUTBOUND_REASONS = {
+  "no-answer": "no answer",
+  busy: "the line was busy",
+  failed: "the call could not be connected",
+  canceled: "canceled before it was answered",
+};
+
 /**
- * Handles the post-dial callback for outbound bridge calls and informs the employee of the outcome.
+ * Notes an outbound call the customer never picked up in the customer's Slack
+ * thread. Answered calls are covered by their recording.
+ * @param {string | undefined} customerNumber - Customer phone number.
+ * @param {string | undefined} ourNumber - Twilio number the employee called from.
+ * @param {string} dialStatus - Twilio DialCallStatus.
+ * @returns {Promise<void>}
+ */
+async function logUnansweredOutboundCall(
+  customerNumber,
+  ourNumber,
+  dialStatus,
+) {
+  const customer = toE164(customerNumber);
+  if (!customer) {
+    console.warn(
+      `Twilio: Unanswered outbound call has no usable customer number "${customerNumber}"`,
+    );
+    return;
+  }
+
+  const reason = UNANSWERED_OUTBOUND_REASONS[dialStatus];
+  const twilioNumber = ourNumber
+    ? await prisma.twilioNumber.findUnique({ where: { id: ourNumber } })
+    : null;
+  const caller = twilioNumber?.assignedEmployee
+    ? `<@${twilioNumber.assignedEmployee}>`
+    : "an employee";
+  const text = `Outbound call by ${caller} to ${normalizePhoneNumber(customer) || customer} didn't connect: ${reason}`;
+
+  const twilioContact = await prisma.twilioContact.findUnique({
+    where: { id: customer },
+  });
+  const threadId = twilioContact?.slackThreadId || undefined;
+
+  const blocks = [{ type: "section", text: { type: "mrkdwn", text } }];
+  if (!threadId) {
+    blocks.push(
+      { type: "divider" },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            text: { type: "plain_text", text: "Call" },
+            style: "primary",
+            value: customer,
+            action_id: "outbound-call-0",
+          },
+          {
+            type: "button",
+            text: { type: "plain_text", text: "Text" },
+            value: customer,
+            action_id: "outbound-text-0",
+          },
+        ],
+      },
+    );
+  }
+
+  PostHog.logOutboundCallNotConnected({
+    customerPhone: customer,
+    twilioNumber: ourNumber,
+    reason: dialStatus,
+  }).catch((e) => {
+    Sentry.captureException(e);
+    console.error("Twilio: PostHog logOutboundCallNotConnected error:", e);
+  });
+
+  const slackMessage = await sendMessageBlocks(
+    text,
+    blocks,
+    "New Call Bot",
+    threadId,
+    process.env.SLACK_CHANNEL,
+  );
+
+  // Starts the customer's thread when the call had none
+  if (ourNumber && !threadId) {
+    await updateTwilioContact(customer, ourNumber, slackMessage?.ts || null);
+  }
+}
+
+/**
+ * Handles the post-dial callback for outbound bridge calls, informs the
+ * employee of the outcome, and notes in Slack when the customer didn't answer.
  * @param {import("express").Request & {body?: TwilioWebhookBody}} req
  * @param {import("express").Response} _res
- * @returns {string}
+ * @returns {Promise<string>}
  */
-export function handleBridgeAfterDial(req, _res) {
+export async function handleBridgeAfterDial(req, _res) {
   const twiml = new twilio.twiml.VoiceResponse();
   const dialStatus = req.body?.DialCallStatus;
 
@@ -861,6 +952,19 @@ export function handleBridgeAfterDial(req, _res) {
     twiml.say("The customer did not answer. Please try again later.");
   } else if (dialStatus === "failed") {
     twiml.say("The call could not be connected. Please try again later.");
+  }
+
+  if (UNANSWERED_OUTBOUND_REASONS[dialStatus]) {
+    try {
+      await logUnansweredOutboundCall(
+        req.query?.to,
+        req.body?.From,
+        dialStatus,
+      );
+    } catch (e) {
+      Sentry.captureException(e);
+      console.error("Twilio: Could not log unanswered outbound call:", e);
+    }
   }
 
   twiml.hangup();
@@ -1258,10 +1362,11 @@ export async function handleRecordingDone(req, res) {
   );
 
   // Don't post recordings with duration 0
-  if (req.body.RecordingDuration === 0) {
+  if (Number(req.body.RecordingDuration) === 0) {
     console.log(
       `Twilio: Recording had duration 0; not posting recording. (Recording SID: ${recordingSid})`,
     );
+    res.status(200).send();
     return;
   }
 

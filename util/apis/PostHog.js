@@ -1529,6 +1529,31 @@ export async function logMissedCall(callData) {
 }
 
 /**
+ * Logs an outbound call the customer never answered to PostHog
+ * @param {object} callData
+ * @param {string} callData.customerPhone - Customer phone number
+ * @param {string} [callData.twilioNumber] - Twilio number the employee called from
+ * @param {string} callData.reason - Twilio dial status (no-answer, busy, failed, canceled)
+ */
+export async function logOutboundCallNotConnected(callData) {
+  let id = await sendClientToPostHog(
+    new Contact(null, null, callData.customerPhone, null, null, null, null),
+  );
+
+  let captureData = {
+    api_key: process.env.POSTHOG_TOKEN,
+    event: "outbound call not connected",
+    properties: {
+      distinct_id: id,
+      customerPhone: callData.customerPhone,
+      twilioNumber: callData.twilioNumber,
+      reason: callData.reason,
+    },
+  };
+  await useAPI("capture/", "post", captureData);
+}
+
+/**
  * Logs a voicemail to PostHog
  * @param {object} callData
  * @param {string} callData.from - Customer phone number

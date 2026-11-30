@@ -679,8 +679,8 @@ app.post("/twilio/bridge/confirm", async (req, res) => {
 /**
  * Twilio Bridge post-dial callback (busy, no-answer, failed)
  */
-app.post("/twilio/bridge/after-dial", (req, res) => {
-  const callResponse = handleBridgeAfterDial(req, res);
+app.post("/twilio/bridge/after-dial", async (req, res) => {
+  const callResponse = await handleBridgeAfterDial(req, res);
 
   res.type("text/xml").send(callResponse);
 });
