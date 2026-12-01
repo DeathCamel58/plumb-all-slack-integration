@@ -35,6 +35,10 @@ const twilioMock = {
   handleInboundSms: jest.fn(async () => "<Response></Response>"),
   handleRecordingDone: jest.fn((req, res) => res.status(200).send()),
 };
+const aiSubmitMock = {
+  checkAiSubmitSecret: jest.fn(),
+  handleAiSubmission: jest.fn(),
+};
 const sentryMock = { captureException: jest.fn(), captureMessage: jest.fn() };
 
 jest.unstable_mockModule("../util/events.js", () => ({ default: eventsMock }));
@@ -69,6 +73,7 @@ jest.unstable_mockModule("../util/apis/BookingRequest.js", () => ({
   handleBookingRequest: jest.fn(),
   isValidUpdateToken: jest.fn(),
 }));
+jest.unstable_mockModule("../util/apis/AiSubmit.js", () => aiSubmitMock);
 jest.unstable_mockModule("../util/apis/Twilio.js", () => ({
   handleBridge: jest.fn(),
   handleBridgeAfterDial: jest.fn(),
@@ -219,6 +224,106 @@ describe("email webhooks check who sent the email", () => {
       expect(eventsMock.emit).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("/ai/submit", () => {
+  const send = (body, headers = {}) =>
+    fetch(`http://127.0.0.1:${PORT}/ai/submit`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+
+  beforeEach(() => {
+    aiSubmitMock.checkAiSubmitSecret.mockReturnValue("ok");
+    aiSubmitMock.handleAiSubmission.mockResolvedValue({
+      httpStatus: 200,
+      body: {
+        status: "posted",
+        threadTimestamp: "1.1",
+        threadId: "C1",
+        uniqueId: "a",
+      },
+    });
+  });
+
+  test("a request with the secret is handled and its result returned", async () => {
+    const res = await send({ unique_id: "a" }, { authorization: "Bearer s" });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      status: "posted",
+      threadTimestamp: "1.1",
+      threadId: "C1",
+      uniqueId: "a",
+    });
+    expect(
+      aiSubmitMock.checkAiSubmitSecret.mock.calls[0][0].authorization,
+    ).toBe("Bearer s");
+    expect(aiSubmitMock.handleAiSubmission).toHaveBeenCalledWith({
+      unique_id: "a",
+    });
+  });
+
+  test("the handler's status code is passed on", async () => {
+    aiSubmitMock.handleAiSubmission.mockResolvedValue({
+      httpStatus: 400,
+      body: { status: "missing_data" },
+    });
+
+    const res = await send({});
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).status).toBe("missing_data");
+  });
+
+  test("a request without the secret is refused before anything is read", async () => {
+    aiSubmitMock.checkAiSubmitSecret.mockReturnValue("unauthorized");
+
+    const res = await send({ unique_id: "a" });
+
+    expect(res.status).toBe(401);
+    expect((await res.json()).status).toBe("unauthorized");
+    expect(aiSubmitMock.handleAiSubmission).not.toHaveBeenCalled();
+  });
+
+  test("an endpoint with no secret configured is unavailable, and Sentry hears of it", async () => {
+    aiSubmitMock.checkAiSubmitSecret.mockReturnValue("not_configured");
+
+    const res = await send({ unique_id: "a" });
+
+    expect(res.status).toBe(503);
+    expect(aiSubmitMock.handleAiSubmission).not.toHaveBeenCalled();
+    expect(sentryMock.captureMessage).toHaveBeenCalledWith(
+      expect.stringContaining("AI_SUBMIT_SECRET"),
+      { level: "error" },
+    );
+  });
+
+  test("a body that isn't JSON is a 400", async () => {
+    const res = await send("not json");
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).status).toBe("invalid_request");
+    expect(aiSubmitMock.handleAiSubmission).not.toHaveBeenCalled();
+  });
+
+  test("a failure of ours is a 500 the caller can retry, and is reported", async () => {
+    aiSubmitMock.handleAiSubmission.mockRejectedValue(new Error("db down"));
+
+    const res = await send({ unique_id: "a" });
+
+    expect(res.status).toBe(500);
+    expect((await res.json()).status).toBe("error");
+    expect(sentryMock.captureException).toHaveBeenCalled();
+  });
+
+  test("a body over the size limit is a JSON 413", async () => {
+    const res = await send(JSON.stringify({ message: "x".repeat(200 * 1024) }));
+
+    expect(res.status).toBe(413);
+    expect((await res.json()).status).toBe("invalid_request");
+  });
 });
 
 describe("/twilio routes", () => {

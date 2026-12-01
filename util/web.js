@@ -32,6 +32,7 @@ import {
   handleBookingRequest,
   isValidUpdateToken,
 } from "./apis/BookingRequest.js";
+import { checkAiSubmitSecret, handleAiSubmission } from "./apis/AiSubmit.js";
 import {
   handleBridge,
   handleBridgeAfterDial,
@@ -607,6 +608,75 @@ app.post(
     }
   },
 );
+
+/**
+ * Contacts from the AI dispatcher. Every request must carry the shared secret
+ * (AI_SUBMIT_SECRET) as `Authorization: Bearer <secret>`; DEBUG doesn't skip it.
+ */
+function aiSubmitGate(req, res, next) {
+  const check = checkAiSubmitSecret(req.headers);
+  if (check === "ok") return next();
+
+  if (check === "not_configured") {
+    console.error("Web: /ai/submit is not set up: AI_SUBMIT_SECRET is missing");
+    Sentry.captureMessage("AI_SUBMIT_SECRET is not set, refusing /ai/submit", {
+      level: "error",
+    });
+    return res.status(503).json({
+      status: "unavailable",
+      message: "This endpoint is not available right now.",
+    });
+  }
+
+  console.warn(
+    "Web: /ai/submit refused a request with a bad or missing secret",
+  );
+  return res.status(401).json({
+    status: "unauthorized",
+    message: "Send the shared secret as 'Authorization: Bearer <secret>'.",
+  });
+}
+
+app.post("/ai/submit", aiSubmitGate, async (req, res) => {
+  let body;
+  try {
+    body = JSON.parse(req.body);
+  } catch (e) {
+    return res.status(400).json({
+      status: "invalid_request",
+      message:
+        "The body must be valid JSON, sent with 'Content-Type: application/json'.",
+    });
+  }
+
+  try {
+    const { httpStatus, body: result } = await handleAiSubmission(body);
+    res.status(httpStatus).json(result);
+  } catch (e) {
+    Sentry.captureException(e);
+    console.error("Web: AI submission failed", e);
+    res.status(500).json({
+      status: "error",
+      message: "Something went wrong on our side. Send the same request again.",
+    });
+  }
+});
+
+/** JSON errors for the AI routes, such as a body over the size limit */
+app.use("/ai", (err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err?.type === "entity.too.large") {
+    return res.status(413).json({
+      status: "invalid_request",
+      message: "The body is too large.",
+    });
+  }
+  Sentry.captureException(err);
+  return res.status(400).json({
+    status: "invalid_request",
+    message: "The request could not be read.",
+  });
+});
 
 /** JSON errors for the booking routes, such as a body over the size limit */
 app.use("/website/bookingRequest", (err, req, res, next) => {

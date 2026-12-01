@@ -562,3 +562,13 @@ model AdValueAttribution {
   @@index([contactId])
   @@index([quoteId])
 }
+
+// A contact posted through POST /ai/submit. The caller's unique_id is the key,
+// so a repeated submission is recognised and pointed at its original Slack post.
+model AiSubmission {
+  uniqueId  String   @id // the caller's unique_id
+  source    String // the caller's contact source
+  channelId String? // Slack channel ID of the post; null until it's posted
+  threadTs  String? // Slack timestamp of the post (also its thread's id); null until it's posted
+  createdAt DateTime @default(now())
+}

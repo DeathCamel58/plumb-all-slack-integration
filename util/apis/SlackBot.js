@@ -578,9 +578,10 @@ function callTextButtons(phone) {
  * @param {string} username
  * @param {string} [channelName=slackCallChannelName]
  * @param {string | null} [thread_ts=null]
- * @returns {Promise<void>}
+ * @returns {Promise<{ts: string, channel: string}|null>} The channel ID and
+ *   timestamp of the post, or null if it couldn't be posted. Never throws.
  */
-async function sendContactMessage(
+export async function sendContactMessage(
   contact,
   username,
   channelName = slackCallChannelName,
@@ -639,9 +640,12 @@ async function sendContactMessage(
         });
       }
     }
+
+    return { ts: posted.ts, channel: posted.channel };
   } catch (error) {
     Sentry.captureException(error);
     console.error(error);
+    return null;
   }
 }
 events.on("slackbot-send-contact", sendContactMessage);
