@@ -322,15 +322,21 @@ app.post("/google-ads/form", (req, res) => {
     return res.status(400).send("Invalid JSON");
   }
 
-  if (data["google_key"] === process.env.GOOGLE_ADS_KEY) {
+  // A missing key in the environment must not match a missing key in the body
+  if (
+    process.env.GOOGLE_ADS_KEY &&
+    data?.["google_key"] === process.env.GOOGLE_ADS_KEY
+  ) {
     console.info("Web: Google Ads lead form received.");
     res.sendStatus(200);
 
     events.emit("google-ads-form", req);
   } else {
-    const message = `Web: Google Ads Webhook: Incorrect Key. ${data["google_key"]} Expected: "${process.env.GOOGLE_ADS_KEY}`;
+    // Neither the key sent nor the one expected is logged, since either one
+    // can be a working secret
+    const message = "Web: Google Ads Webhook: Incorrect Key.";
     console.error(message);
-    Sentry.captureException(message);
+    Sentry.captureException(new Error(message));
     res.sendStatus(401);
   }
 });
@@ -346,16 +352,19 @@ app.post("/cloudflare/contactForm", (req, res) => {
   }
   let data = req.body;
 
-  if (data["cloudflare_key"] === process.env.CLOUDFLARE_CONTACT_FORM_KEY) {
+  // A missing key in the environment must not match a missing key in the body
+  if (
+    process.env.CLOUDFLARE_CONTACT_FORM_KEY &&
+    data?.["cloudflare_key"] === process.env.CLOUDFLARE_CONTACT_FORM_KEY
+  ) {
     console.info("Web: CloudFlare Workers contact form received.");
     res.sendStatus(200);
 
     events.emit("cloudflare-contact-form", req);
   } else {
-    const message = `Web: Cloudflare Workers Webhook: Incorrect Key. ${data["cloudflare_key"]} Expected: "${process.env.CLOUDFLARE_CONTACT_FORM_KEY}`;
+    const message = "Web: Cloudflare Workers Webhook: Incorrect Key.";
     console.error(message);
-    Sentry.captureException(message);
-    console.error(message);
+    Sentry.captureException(new Error(message));
     res.sendStatus(401);
   }
 });
