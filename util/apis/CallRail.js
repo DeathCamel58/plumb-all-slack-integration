@@ -5,7 +5,6 @@ import * as Sentry from "@sentry/node";
 
 const CALLRAIL_API_KEY = process.env.CALLRAIL_API_KEY;
 const CALLRAIL_ACCOUNT_ID = process.env.CALLRAIL_ACCOUNT_ID;
-const CALLRAIL_SIGNING_KEY = process.env.CALLRAIL_SIGNING_KEY;
 const BASE_URL = `https://api.callrail.com/v3/a/${CALLRAIL_ACCOUNT_ID}`;
 
 function isApiDisabled() {
@@ -14,6 +13,7 @@ function isApiDisabled() {
 
 /**
  * Verifies a CallRail webhook signature using HMAC-SHA1.
+ * A webhook can't be checked without the signing key, so it's refused.
  * @param {import("express").Request & {rawBody?: string}} req
  * @returns {boolean}
  */
@@ -22,23 +22,35 @@ export function verifyWebhook(req) {
     return true;
   }
 
-  if (!CALLRAIL_SIGNING_KEY) {
-    console.warn("CallRail: No signing key configured, skipping verification");
-    return true;
+  // Read when needed, since the environment is loaded after this module's imports
+  const signingKey = process.env.CALLRAIL_SIGNING_KEY;
+  if (!signingKey) {
+    console.error(
+      "CallRail: No signing key configured, so webhooks can't be verified and are refused",
+    );
+    Sentry.captureMessage(
+      "CallRail: CALLRAIL_SIGNING_KEY is not set, refusing webhooks",
+      { level: "error" },
+    );
+    return false;
   }
 
   const signature = req.headers["signature"];
-  if (!signature) {
+  if (!signature || typeof signature !== "string") {
     console.warn("CallRail: Webhook missing Signature header");
     return false;
   }
 
   const body = req.rawBody || req.body;
-  const hmac = crypto.createHmac("sha1", CALLRAIL_SIGNING_KEY);
+  const hmac = crypto.createHmac("sha1", signingKey);
   hmac.update(typeof body === "string" ? body : JSON.stringify(body));
-  const computed = hmac.digest("base64");
+  const computed = Buffer.from(hmac.digest("base64"), "utf8");
+  const received = Buffer.from(signature, "utf8");
 
-  return computed === signature;
+  return (
+    computed.length === received.length &&
+    crypto.timingSafeEqual(computed, received)
+  );
 }
 
 /**

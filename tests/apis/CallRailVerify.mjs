@@ -1,4 +1,11 @@
-import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 const eventsOnMock = jest.fn();
 const fetchMock = jest.fn();
@@ -19,6 +26,9 @@ jest.unstable_mockModule("../../util/prismaClient.js", () => ({
 jest.unstable_mockModule("node-fetch", () => ({
   default: fetchMock,
 }));
+
+const sentryMock = { captureException: jest.fn(), captureMessage: jest.fn() };
+jest.unstable_mockModule("@sentry/node", () => sentryMock);
 
 jest.unstable_mockModule("../../util/apis/PostHog.js", () => ({
   individualSearch: jest.fn(),
@@ -75,5 +85,44 @@ describe("CallRail verifyWebhook", () => {
     };
 
     expect(verifyWebhook(req)).toBe(true);
+  });
+
+  test("A signature of a different length is refused, not thrown on", () => {
+    const req = {
+      headers: { signature: "short" },
+      rawBody: TEST_PAYLOAD,
+      body: TEST_PAYLOAD,
+    };
+
+    expect(verifyWebhook(req)).toBe(false);
+  });
+
+  describe("without a signing key", () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      delete process.env.CALLRAIL_SIGNING_KEY;
+    });
+
+    afterEach(() => {
+      process.env.CALLRAIL_SIGNING_KEY = TEST_SIGNING_KEY;
+      delete process.env.DEBUG;
+    });
+
+    test("Unsigned webhooks are refused and reported", () => {
+      const req = { headers: {}, rawBody: TEST_PAYLOAD, body: TEST_PAYLOAD };
+
+      expect(verifyWebhook(req)).toBe(false);
+      expect(sentryMock.captureMessage).toHaveBeenCalledWith(
+        expect.stringContaining("CALLRAIL_SIGNING_KEY is not set"),
+        { level: "error" },
+      );
+    });
+
+    test("DEBUG=TRUE still lets webhooks through for local testing", () => {
+      process.env.DEBUG = "TRUE";
+
+      expect(verifyWebhook({ headers: {}, body: "{}" })).toBe(true);
+    });
   });
 });
