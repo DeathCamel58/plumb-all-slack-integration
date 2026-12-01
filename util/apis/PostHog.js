@@ -132,9 +132,11 @@ export async function useAPI(url, httpMethod, data) {
  * @returns {Promise<*>} The parsed API response
  */
 export async function individualSearch(searchQuery, parameter) {
-  let query = parameter
-    ? searchQuery
-    : encodeURIComponent(JSON.stringify(searchQuery));
+  // Encoded either way: a phone distinct id like "+14045550123" would
+  // otherwise reach PostHog as " 14045550123", since "+" means a space in a URL
+  let query = encodeURIComponent(
+    parameter ? String(searchQuery) : JSON.stringify(searchQuery),
+  );
   let url = `https://app.posthog.com/api/projects/${process.env.POSTHOG_PROJECT_ID}/persons/?${parameter ? parameter : "properties"}=${query}`;
 
   const maxRetries = 3;
