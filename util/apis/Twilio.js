@@ -1348,6 +1348,26 @@ export async function handleInboundSms(req, _res) {
   }
 }
 
+// How long to wait for Slack to take a recording before giving up on it
+const SLACK_UPLOAD_WAIT_MS = 60 * 1000;
+
+/**
+ * Hands a recording to the Slack bot and waits to hear whether it was posted.
+ * Resolves false, never rejects, when the upload failed or took too long.
+ * Takes the arguments of SlackBot's uploadFile, up to its `call` argument.
+ * @param {...any} uploadArgs
+ * @returns {Promise<boolean>} Is the recording in Slack?
+ */
+function uploadRecordingToSlack(...uploadArgs) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), SLACK_UPLOAD_WAIT_MS);
+    events.emit("slackbot-upload-file", ...uploadArgs, (result) => {
+      clearTimeout(timer);
+      resolve(Boolean(result));
+    });
+  });
+}
+
 /**
  * Handles Twilio recording status callbacks and posts recordings to Slack.
  * @param {import("express").Request & {body?: TwilioWebhookBody}} req
@@ -1438,6 +1458,7 @@ export async function handleRecordingDone(req, res) {
   );
 
   if (customerNumber) {
+    let uploaded = false;
     const twilioContact = await prisma.twilioContact.findUnique({
       where: {
         id: customerNumber,
@@ -1452,14 +1473,16 @@ export async function handleRecordingDone(req, res) {
       console.log(
         `Twilio Recording: Uploading to existing thread ${twilioContact.slackThreadId}`,
       );
-      events.emit(
-        "slackbot-upload-file",
+      uploaded = await uploadRecordingToSlack(
         callRecording,
         `call-recording-${Date.now()}.mp3`,
         "Call recording",
         "Call Recorded",
         process.env.SLACK_CHANNEL,
         twilioContact.slackThreadId,
+        null,
+        null,
+        null,
       );
     } else {
       console.log(
@@ -1536,8 +1559,7 @@ export async function handleRecordingDone(req, res) {
         },
       ];
 
-      events.emit(
-        "slackbot-upload-file",
+      uploaded = await uploadRecordingToSlack(
         callRecording,
         `call-recording-${Date.now()}.mp3`,
         "Call recording",
@@ -1563,8 +1585,15 @@ export async function handleRecordingDone(req, res) {
       console.error("Twilio: PostHog logCallRecording error:", e);
     });
 
-    console.log("Twilio: Deleting recording from twilio");
-    await client.recordings(req.body.RecordingSid).remove();
+    if (uploaded) {
+      console.log("Twilio: Deleting recording from twilio");
+      await client.recordings(req.body.RecordingSid).remove();
+    } else {
+      // Twilio's copy is the only one, so it stays until someone retrieves it
+      const warning = `Twilio: Recording ${recordingSid} for call ${recordingCallSid} didn't reach Slack; keeping it on Twilio`;
+      console.error(warning);
+      Sentry.captureMessage(warning, { level: "error" });
+    }
   } else {
     const errorMessage = `Twilio: No customer number found for call ${req.body.CallSid}`;
     console.error(errorMessage);

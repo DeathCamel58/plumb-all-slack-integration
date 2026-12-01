@@ -262,6 +262,88 @@ describe("contact posts with photos", () => {
   });
 });
 
+describe("file uploads", () => {
+  const upload = handlers["slackbot-upload-file"];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    listChannelsMock.mockResolvedValue({
+      channels: [{ name: "calls", id: "C0CALLS0001" }],
+    });
+    jest.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  test("tells the caller the upload result once it's done", async () => {
+    uploadV2Mock.mockResolvedValue({ ok: true });
+    const onDone = jest.fn();
+
+    await upload(
+      Buffer.from("a"),
+      "a.mp3",
+      "t",
+      "c",
+      "calls",
+      "1.1",
+      null,
+      null,
+      null,
+      onDone,
+    );
+
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalledWith({ ok: true });
+  });
+
+  test("tells the caller with null when the upload fails", async () => {
+    uploadV2Mock.mockRejectedValue(new Error("slack down"));
+    const onDone = jest.fn();
+
+    await upload(
+      Buffer.from("a"),
+      "a.mp3",
+      "t",
+      "c",
+      "calls",
+      "1.1",
+      null,
+      null,
+      null,
+      onDone,
+    );
+
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalledWith(null);
+  });
+
+  test("tells the caller with null when the channel can't be found", async () => {
+    listChannelsMock.mockResolvedValue({ channels: [] });
+    const onDone = jest.fn();
+
+    await upload(
+      Buffer.from("a"),
+      "a.mp3",
+      "t",
+      "c",
+      "nowhere",
+      "1.1",
+      null,
+      null,
+      null,
+      onDone,
+    );
+
+    expect(onDone).toHaveBeenCalledWith(null);
+  });
+
+  test("works without a callback", async () => {
+    uploadV2Mock.mockResolvedValue({ ok: true });
+
+    await expect(
+      upload(Buffer.from("a"), "a.mp3", "t", "c", "calls", "1.1"),
+    ).resolves.toEqual({ ok: true });
+  });
+});
+
 describe("booking updates", () => {
   const sendUpdate = eventsOnMock.mock.calls.find(
     ([name]) => name === "slackbot-send-booking-update",

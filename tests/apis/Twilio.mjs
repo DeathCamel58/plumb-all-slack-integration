@@ -191,7 +191,11 @@ beforeEach(() => {
   process.env.SLACK_CHANNEL = "C123";
 
   fetchMock.mockReset();
-  eventsEmitMock.mockClear();
+  eventsEmitMock.mockReset();
+  // Slack takes an upload and says so through the callback it's handed last
+  eventsEmitMock.mockImplementation((name, ...args) => {
+    if (name === "slackbot-upload-file") args.at(-1)({ ok: true });
+  });
   resolveUserByPhoneNumberMock.mockReset();
   sendMessageBlocksMock.mockReset();
   uploadFileMock.mockReset();
@@ -428,6 +432,89 @@ describe("Twilio", () => {
         expect.anything(),
       );
       expect(getUpload()[9]).toEqual({ from: "+15553334444" });
+    });
+  });
+
+  describe("handleRecordingDone deleting the recording from Twilio", () => {
+    function recordingRequest() {
+      return {
+        body: {
+          RecordingSid: "RE1",
+          CallSid: "CA1",
+          RecordingDuration: "42",
+          RecordingUrl: "https://api.twilio.test/recording",
+        },
+      };
+    }
+
+    beforeEach(() => {
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => new ArrayBuffer(4),
+      });
+      callsFetchMock.mockResolvedValue({
+        sid: "CA1",
+        direction: "inbound",
+        from: "+15553334444",
+        to: "+15550001111",
+        parentCallSid: null,
+      });
+      prismaMock.twilioContact.findUnique.mockResolvedValue({
+        id: "+15553334444",
+        slackThreadId: "1700000000.000100",
+      });
+      prismaMock.twilioNumber.findUnique.mockResolvedValue(null);
+    });
+
+    const respond = () => {
+      const res = { status: jest.fn(() => res), send: jest.fn() };
+      return res;
+    };
+
+    test("is deleted once Slack has the upload", async () => {
+      const res = respond();
+
+      await Twilio.handleRecordingDone(recordingRequest(), res);
+
+      expect(recordingRemoveMock).toHaveBeenCalledTimes(1);
+      expect(captureMessageMock).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    test("is kept, and reported, when Slack didn't take the upload", async () => {
+      eventsEmitMock.mockImplementation((name, ...args) => {
+        if (name === "slackbot-upload-file") args.at(-1)(null);
+      });
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      const res = respond();
+
+      await Twilio.handleRecordingDone(recordingRequest(), res);
+
+      expect(recordingRemoveMock).not.toHaveBeenCalled();
+      expect(captureMessageMock).toHaveBeenCalledWith(
+        expect.stringContaining("didn't reach Slack"),
+        { level: "error" },
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    test("is kept when Slack never answers", async () => {
+      jest.useFakeTimers();
+      try {
+        eventsEmitMock.mockImplementation(() => {});
+        jest.spyOn(console, "error").mockImplementation(() => {});
+        const res = respond();
+
+        const done = Twilio.handleRecordingDone(recordingRequest(), res);
+        await jest.advanceTimersByTimeAsync(61 * 1000);
+        await done;
+
+        expect(recordingRemoveMock).not.toHaveBeenCalled();
+        expect(captureMessageMock).toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 

@@ -462,6 +462,8 @@ events.on("slackbot-send-message-blocks", sendMessageBlocks);
  * @param {Array<object> | null} [blocks=null] - Optional blocks to create a thread.
  * @param {string | null} [threadText=null] - Plain-text fallback when blocks create a thread.
  * @param {any | null} [call=null] - Call metadata used to update thread id.
+ * @param {((result: any | null) => void) | null} [onDone=null] - Called with
+ *   the upload result, or null if it failed, once the upload has finished.
  * @returns {Promise<any | null>}
  */
 export async function uploadFile(
@@ -474,7 +476,9 @@ export async function uploadFile(
   blocks = null,
   threadText = null,
   call = null,
+  onDone = null,
 ) {
+  let outcome = null;
   try {
     const channelId = await resolveChannelId(channelName);
 
@@ -523,12 +527,15 @@ export async function uploadFile(
 
     console.info("Slack: Uploaded file to Slack!");
 
+    outcome = result;
     return result;
   } catch (error) {
     Sentry.captureException(error);
     console.error(error);
 
     return null;
+  } finally {
+    onDone?.(outcome);
   }
 }
 events.on("slackbot-upload-file", uploadFile);
