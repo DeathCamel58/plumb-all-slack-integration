@@ -1492,6 +1492,9 @@ export async function handleRecordingDone(req, res) {
       console.warn(
         `Twilio Recording: No child call found for parent ${call.sid}. Cannot determine customer number.`,
       );
+      // Answer Twilio, or it waits out its timeout and calls back again. The
+      // recording stays on Twilio, since nothing was uploaded.
+      res.status(200).send();
       return;
     }
 

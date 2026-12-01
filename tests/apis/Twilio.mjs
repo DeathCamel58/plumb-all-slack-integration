@@ -503,6 +503,31 @@ describe("Twilio", () => {
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
+    test("an outbound call with no child call is answered, and its recording kept", async () => {
+      callsFetchMock.mockReset();
+      callsFetchMock.mockResolvedValue({
+        sid: "CA-parent",
+        direction: "outbound-api",
+        from: "+15550001111",
+        to: "+15556667777",
+        parentCallSid: null,
+      });
+      callsListMock.mockResolvedValue([]);
+      jest.spyOn(console, "warn").mockImplementation(() => {});
+      const res = respond();
+
+      await Twilio.handleRecordingDone(recordingRequest(), res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.send).toHaveBeenCalledTimes(1);
+      expect(captureMessageMock).toHaveBeenCalledWith(
+        "Recording handler: no child call found for parent",
+        expect.anything(),
+      );
+      expect(eventsEmitMock).not.toHaveBeenCalled();
+      expect(recordingRemoveMock).not.toHaveBeenCalled();
+    });
+
     test("is kept when Slack never answers", async () => {
       jest.useFakeTimers();
       try {
