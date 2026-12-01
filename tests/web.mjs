@@ -30,6 +30,11 @@ const jobberMock = {
   consumeAuthorizationState: jest.fn(),
   getRefreshToken: jest.fn(),
 };
+const twilioMock = {
+  verifyWebhook: jest.fn(),
+  handleInboundSms: jest.fn(async () => "<Response></Response>"),
+  handleRecordingDone: jest.fn((req, res) => res.status(200).send()),
+};
 const sentryMock = { captureException: jest.fn(), captureMessage: jest.fn() };
 
 jest.unstable_mockModule("../util/events.js", () => ({ default: eventsMock }));
@@ -72,9 +77,10 @@ jest.unstable_mockModule("../util/apis/Twilio.js", () => ({
   handleInboundAfterDial: jest.fn(),
   handleInboundScreen: jest.fn(),
   handleInboundScreenConfirm: jest.fn(),
-  handleInboundSms: jest.fn(),
+  handleInboundSms: twilioMock.handleInboundSms,
   handleVoicemailAction: jest.fn(),
-  handleRecordingDone: jest.fn(),
+  handleRecordingDone: twilioMock.handleRecordingDone,
+  verifyWebhook: twilioMock.verifyWebhook,
 }));
 
 // The module starts listening as soon as it loads; keep the server so the
@@ -213,6 +219,38 @@ describe("email webhooks check who sent the email", () => {
       expect(eventsMock.emit).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("/twilio routes", () => {
+  const form = (path) =>
+    fetch(`http://127.0.0.1:${PORT}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "From=%2B15553334444&Body=hello",
+    });
+
+  test("a request without a valid Twilio signature is refused before any handler", async () => {
+    twilioMock.verifyWebhook.mockReturnValue(false);
+
+    for (const path of ["/twilio/sms", "/twilio/recording-status"]) {
+      expect((await form(path)).status).toBe(403);
+    }
+
+    expect(twilioMock.handleInboundSms).not.toHaveBeenCalled();
+    expect(twilioMock.handleRecordingDone).not.toHaveBeenCalled();
+  });
+
+  test("a signed request reaches its handler", async () => {
+    twilioMock.verifyWebhook.mockReturnValue(true);
+
+    const res = await form("/twilio/sms?x=1");
+
+    expect(res.status).toBe(200);
+    expect(twilioMock.handleInboundSms).toHaveBeenCalledTimes(1);
+    expect(twilioMock.verifyWebhook.mock.calls[0][0].originalUrl).toBe(
+      "/twilio/sms?x=1",
+    );
+  });
 });
 
 describe("/jobber/authorize", () => {

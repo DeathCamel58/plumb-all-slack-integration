@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import { createRequire } from "module";
 
 const fetchMock = jest.fn();
 const eventsEmitMock = jest.fn();
@@ -166,7 +167,10 @@ jest.unstable_mockModule("@sentry/node", () => ({
   captureMessage: captureMessageMock,
 }));
 
+// The real signature check, so a bad one is told apart from a good one
+const actualTwilio = createRequire(import.meta.url)("twilio");
 const twilioFactoryMock = jest.fn(() => clientMock);
+twilioFactoryMock.validateRequest = actualTwilio.validateRequest;
 twilioFactoryMock.twiml = {
   VoiceResponse,
   MessagingResponse,
@@ -515,6 +519,58 @@ describe("Twilio", () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+  });
+
+  describe("verifyWebhook", () => {
+    const AUTH_TOKEN = "test-auth-token";
+    const params = { From: "+15553334444", Body: "hello" };
+    const path = "/twilio/sms?x=1";
+
+    function request(overrides = {}) {
+      const url = `${process.env.WEB_URL}${path}`;
+      return {
+        path: "/twilio/sms",
+        originalUrl: path,
+        body: params,
+        headers: {
+          "x-twilio-signature": actualTwilio.getExpectedTwilioSignature(
+            AUTH_TOKEN,
+            url,
+            params,
+          ),
+        },
+        ...overrides,
+      };
+    }
+
+    beforeEach(() => {
+      process.env.TWILIO_AUTH_TOKEN = AUTH_TOKEN;
+      delete process.env.DEBUG;
+      jest.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    test("accepts a request Twilio signed", () => {
+      expect(Twilio.verifyWebhook(request())).toBe(true);
+    });
+
+    test.each([
+      ["a missing signature", { headers: {} }],
+      ["a wrong signature", { headers: { "x-twilio-signature": "abc" } }],
+      ["a changed body", { body: { ...params, Body: "tampered" } }],
+      ["a different path", { originalUrl: "/twilio/voice" }],
+    ])("refuses %s", (_what, overrides) => {
+      expect(Twilio.verifyWebhook(request(overrides))).toBe(false);
+    });
+
+    test("with DEBUG=TRUE an unsigned request is warned about and let through", () => {
+      process.env.DEBUG = "TRUE";
+
+      expect(Twilio.verifyWebhook(request({ headers: {} }))).toBe(true);
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining("no valid signature"),
+      );
+      delete process.env.DEBUG;
     });
   });
 

@@ -43,6 +43,7 @@ import {
   handleInboundSms,
   handleVoicemailAction,
   handleRecordingDone,
+  verifyWebhook as verifyTwilioWebhook,
 } from "./apis/Twilio.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -621,6 +622,16 @@ app.use("/website/bookingRequest", (err, req, res, next) => {
     status: "invalid_request",
     message: "The request could not be read.",
   });
+});
+
+/**
+ * Everything under /twilio is called by Twilio, which signs each request
+ */
+app.use("/twilio", (req, res, next) => {
+  if (!verifyTwilioWebhook(req)) {
+    return res.sendStatus(403);
+  }
+  next();
 });
 
 /**

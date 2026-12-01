@@ -46,6 +46,46 @@ const client = twilio(
 );
 
 /**
+ * Checks that a webhook request was signed by Twilio with our auth token.
+ *
+ * The signature covers the public URL Twilio called, so it is rebuilt from
+ * WEB_URL, which is also the base of every callback URL we hand Twilio. With
+ * DEBUG=TRUE a bad signature is reported but let through, so the check can be
+ * watched against real traffic before it is enforced.
+ * @param {import("express").Request} req
+ * @returns {boolean}
+ */
+export function verifyWebhook(req) {
+  const signature = req.headers["x-twilio-signature"];
+  const url = `${process.env.WEB_URL}${req.originalUrl}`;
+
+  let valid = false;
+  try {
+    valid =
+      typeof signature === "string" &&
+      twilio.validateRequest(
+        process.env.TWILIO_AUTH_TOKEN,
+        signature,
+        url,
+        req.body ?? {},
+      );
+  } catch (e) {
+    console.error("Twilio: Could not check a webhook signature:", e);
+  }
+  if (valid) return true;
+
+  if (process.env.DEBUG === "TRUE") {
+    console.warn(
+      `Twilio: Webhook for ${req.path} has no valid signature (DEBUG is TRUE, so it is let through)`,
+    );
+    return true;
+  }
+
+  console.warn(`Twilio: Refused webhook for ${req.path}: bad signature`);
+  return false;
+}
+
+/**
  * Clears the assigned employee fields for a Twilio number record.
  * @param {string} phoneNumber - TwilioNumber id to unassign (E.164).
  * @returns {Promise<void>}
