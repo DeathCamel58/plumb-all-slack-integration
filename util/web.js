@@ -19,7 +19,11 @@ import {
 } from "./apis/CallRail.js";
 import { listConversionActions } from "./apis/GoogleAdsConversions.js";
 import { restateClickConversion } from "./apis/GoogleAdsClickTracking.js";
-import { toE164, normalizePhoneNumber } from "./DataUtilities.js";
+import {
+  toE164,
+  normalizePhoneNumber,
+  isSenderOnDomain,
+} from "./DataUtilities.js";
 import Contact from "./contact.js";
 import * as APICoordinator from "./APICoordinator.js";
 import {
@@ -390,10 +394,10 @@ app.post("/verisae/ingles", (req, res) => {
   }
   let data = req.body;
 
-  const sender = data.payload?.sender ?? "";
-  const subject = data.payload?.subject ?? "";
+  const sender = data?.payload?.sender ?? "";
+  const subject = data?.payload?.subject ?? "";
 
-  if (!sender.includes("plumb-all.com")) {
+  if (!isSenderOnDomain(sender, "plumb-all.com")) {
     const message = `Web: Verisae Webhook: Email not from us. From ${sender}`;
     console.error(message);
     Sentry.captureException(new Error(message));
@@ -424,15 +428,15 @@ app.post("/86repairs/call", (req, res) => {
   }
   let data = req.body;
 
-  if (data.payload.sender.includes("plumb-all.com")) {
+  if (isSenderOnDomain(data?.payload?.sender, "plumb-all.com")) {
     console.info("Web: 86 Repairs email received.");
     res.sendStatus(200);
 
     events.emit("86repairs-call", data);
   } else {
-    const message = `Web: 86 Repairs email not from us. From ${data.payload.sender}`;
+    const message = `Web: 86 Repairs email not from us. From ${data?.payload?.sender}`;
     console.error(message);
-    Sentry.captureException(message);
+    Sentry.captureException(new Error(message));
     res.sendStatus(401);
   }
 });

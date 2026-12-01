@@ -171,6 +171,50 @@ describe("webhook keys", () => {
   });
 });
 
+describe("email webhooks check who sent the email", () => {
+  const email = (sender) => ({
+    payload: { sender, subject: "New work order", "body-html": "<p>x</p>" },
+  });
+
+  test.each(["/verisae/ingles", "/86repairs/call"])(
+    "%s takes mail from plumb-all.com",
+    async (path) => {
+      const res = await post(path, email("Dispatch <dispatch@plumb-all.com>"));
+
+      expect(res.status).toBe(200);
+      expect(eventsMock.emit).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test.each(["/verisae/ingles", "/86repairs/call"])(
+    "%s refuses a sender that only mentions plumb-all.com",
+    async (path) => {
+      for (const sender of [
+        "x@plumb-all.com.evil.test",
+        "plumb-all.com@evil.test",
+      ]) {
+        const res = await post(path, email(sender));
+        expect(res.status).toBe(401);
+      }
+
+      expect(eventsMock.emit).not.toHaveBeenCalled();
+      expect(sentryMock.captureException.mock.calls[0][0]).toBeInstanceOf(
+        Error,
+      );
+    },
+  );
+
+  test.each(["/verisae/ingles", "/86repairs/call"])(
+    "%s refuses a body with no payload or sender",
+    async (path) => {
+      expect((await post(path, {})).status).toBe(401);
+      expect((await post(path, "null")).status).toBe(401);
+      expect((await post(path, { payload: {} })).status).toBe(401);
+      expect(eventsMock.emit).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("/jobber/authorize", () => {
   const get = (query) =>
     fetch(`http://127.0.0.1:${PORT}/jobber/authorize${query}`);

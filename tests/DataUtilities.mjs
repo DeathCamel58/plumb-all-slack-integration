@@ -63,7 +63,10 @@ describe("Data Utilities", () => {
       assert.equal(DataUtilities.toE164("(941) 260-3400 x242"), "+19412603400");
     });
     it("Number with 'ext' extension strips the extension", () => {
-      assert.equal(DataUtilities.toE164("234-567-8901 ext. 12"), "+12345678901");
+      assert.equal(
+        DataUtilities.toE164("234-567-8901 ext. 12"),
+        "+12345678901",
+      );
     });
     it("Number with no-space extension strips the extension", () => {
       assert.equal(DataUtilities.toE164("2345678901x99"), "+12345678901");
@@ -104,5 +107,32 @@ describe("Data Utilities", () => {
         "test",
       ]);
     });
+  });
+});
+
+describe("isSenderOnDomain", () => {
+  it.each([
+    "dispatch@plumb-all.com",
+    "Dispatch <dispatch@plumb-all.com>",
+    '"Plumb-All, Inc." <Dispatch@Plumb-All.com>',
+    "bounce@mg.plumb-all.com",
+    "  dispatch@plumb-all.com  ",
+  ])("accepts %s", (sender) => {
+    expect(DataUtilities.isSenderOnDomain(sender, "plumb-all.com")).toBe(true);
+  });
+
+  it.each([
+    "x@plumb-all.com.evil.test",
+    "plumb-all.com@evil.test",
+    "x@evil-plumb-all.com",
+    "Plumb-All plumb-all.com <x@evil.test>",
+    "plumb-all.com",
+    "@plumb-all.com",
+    "",
+    undefined,
+    null,
+    42,
+  ])("rejects %s", (sender) => {
+    expect(DataUtilities.isSenderOnDomain(sender, "plumb-all.com")).toBe(false);
   });
 });

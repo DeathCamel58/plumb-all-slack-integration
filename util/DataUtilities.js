@@ -66,3 +66,24 @@ export function toE164(input) {
 
   return null;
 }
+
+/**
+ * Checks that an email sender's address is on a domain, rather than just
+ * mentioning it: "x@plumb-all.com.evil.test" and "plumb-all.com@evil.test"
+ * both contain "plumb-all.com" but aren't from it.
+ * @param {unknown} sender An address, or "Name <address>"
+ * @param {string} domain e.g. "plumb-all.com"; its subdomains match too
+ * @returns {boolean}
+ */
+export function isSenderOnDomain(sender, domain) {
+  if (typeof sender !== "string") return false;
+
+  const bracketed = sender.trim().match(/<([^<>]+)>$/);
+  const address = (bracketed ? bracketed[1] : sender).trim().toLowerCase();
+  const at = address.lastIndexOf("@");
+  if (at < 1) return false;
+
+  const host = address.slice(at + 1);
+  const wanted = domain.toLowerCase();
+  return host === wanted || host.endsWith(`.${wanted}`);
+}
