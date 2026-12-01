@@ -2,6 +2,7 @@ import * as Sentry from "@sentry/node";
 import prisma from "../prismaClient.js";
 import { markCallNotALead } from "./CallRail.js";
 import { uploadConversionAdjustment } from "./GoogleAdsConversions.js";
+import { removeCallValueFromClick } from "./GoogleAdsClickTracking.js";
 import {
   assetTransactionId,
   retractSupersededVersions,
@@ -14,8 +15,10 @@ import {
  * marks the call not a lead in CallRail and retracts the Google Ads
  * conversion it created, so bidding stops learning from it.
  *
- * Only the click's first qualifying call holds a conversion; a repeat call on
- * the same click has nothing to retract. A retraction can fail while a
+ * Only the click's first qualifying call holds a conversion, which is
+ * retracted. A repeat call on the same click has none of its own, but its value
+ * was added to the first call's conversion, so that value is taken back off. A
+ * retraction can fail while a
  * just-uploaded conversion is still processing in Google Ads, so the request is
  * stored and retried hourly.
  */
@@ -134,6 +137,35 @@ async function retractKind(kind, callId, validateOnly) {
 }
 
 /**
+ * Takes a repeat call's value off its click's conversion, if it added any.
+ * @param {object|null} call The call as CallRail returned it after marking it
+ * @param {string} callId
+ * @param {boolean} validateOnly
+ * @returns {Promise<string|null>} status, or null when there was nothing to take back
+ */
+async function removeRepeatCallValue(call, callId, validateOnly) {
+  if (!call?.gclid || !call?.start_time) return null;
+
+  try {
+    return await removeCallValueFromClick({
+      gclid: call.gclid,
+      startTime: call.start_time,
+      callId,
+      validateOnly,
+    });
+  } catch (e) {
+    Sentry.captureException(e, {
+      extra: { callId, kind: "repeat-call value" },
+    });
+    console.error(
+      `CallRail Bad Lead: Failed to take call ${callId}'s value off its click:`,
+      e,
+    );
+    return "failed";
+  }
+}
+
+/**
  * Marks a call as a bad lead: not a lead in CallRail, and its Google Ads
  * conversion retracted.
  * @param {object} params
@@ -155,11 +187,13 @@ export async function markCallBadLead({ callId, trigger }) {
   console.log(`CallRail Bad Lead: Marking call ${callId} — ${trigger}`);
 
   let callRail;
+  let updatedCall = null;
   try {
     const updated = await markCallNotALead(
       callId,
       `Marked not a lead from Slack (${trigger})`,
     );
+    updatedCall = updated;
     callRail = updated ? "marked" : "disabled";
   } catch (e) {
     Sentry.captureException(e, { extra: { callId } });
@@ -176,6 +210,16 @@ export async function markCallBadLead({ callId, trigger }) {
   for (const kind of CONVERSION_KINDS) {
     const status = await retractKind(kind, callId, validateOnly);
     if (status) conversions.push({ label: kind.label, status });
+  }
+
+  // A repeat call's value sits on the first call's conversion
+  const repeatCallStatus = await removeRepeatCallValue(
+    updatedCall,
+    callId,
+    validateOnly,
+  );
+  if (repeatCallStatus) {
+    conversions.push({ label: "repeat-call value", status: repeatCallStatus });
   }
 
   // Versions a changed call-asset value replaced, if they haven't been retracted yet

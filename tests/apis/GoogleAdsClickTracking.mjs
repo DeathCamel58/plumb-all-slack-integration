@@ -29,6 +29,7 @@ const {
   claimClickConversion,
   markClickConversionUploaded,
   releaseClickConversion,
+  removeCallValueFromClick,
   resolveConversionForGclid,
   restateClickConversion,
 } = await import("../../util/apis/GoogleAdsClickTracking.js");
@@ -387,10 +388,171 @@ describe("GoogleAdsClickTracking", () => {
     });
   });
 
+  describe("removeCallValueFromClick", () => {
+    const THIRD_KEY = "2026-09-25T09:10:11-04:00";
+    const FOURTH_KEY = "2026-09-27T15:00:00-04:00";
+    const remove = (overrides = {}) =>
+      removeCallValueFromClick({
+        gclid: GCLID,
+        startTime: THIRD_CALL_START,
+        callId: "CALthird",
+        ...overrides,
+      });
+    const rowWithTwoValues = (overrides = {}) =>
+      uploadedRow({
+        restatedValue: "1000.50",
+        restatedCalls: { [THIRD_KEY]: 745, [FOURTH_KEY]: 255.5 },
+        ...overrides,
+      });
+
+    beforeEach(() => {
+      model.update.mockResolvedValue({});
+      jest.spyOn(console, "log").mockImplementation(() => {});
+    });
+
+    test("Restates the first call's conversion without the bad call's value", async () => {
+      model.findUnique.mockResolvedValue(rowWithTwoValues());
+      mockAdjustmentApi();
+
+      const result = await remove();
+
+      expect(result).toBe("removed");
+      expect(adjustmentSent().orderId).toBe("CALfirst");
+      expect(adjustmentSent().restatementValue.adjustedValue).toBe(255.5);
+      // Kept at $0 first, then the new total once Google accepted it
+      expect(model.update.mock.calls).toEqual([
+        [
+          {
+            where: { gclid: GCLID },
+            data: { restatedCalls: { [THIRD_KEY]: 0, [FOURTH_KEY]: 255.5 } },
+          },
+        ],
+        [
+          {
+            where: { gclid: GCLID },
+            data: { restatedValue: 255.5, restatedAt: expect.any(Date) },
+          },
+        ],
+      ]);
+    });
+
+    test("Taking off the only value restates the conversion to $0", async () => {
+      model.findUnique.mockResolvedValue(
+        uploadedRow({
+          restatedValue: "745.00",
+          restatedCalls: { [THIRD_KEY]: 745 },
+        }),
+      );
+      mockAdjustmentApi();
+
+      expect(await remove()).toBe("removed");
+      expect(adjustmentSent().restatementValue.adjustedValue).toBe(0);
+    });
+
+    test("A call that added no value is only kept from adding one later", async () => {
+      model.findUnique.mockResolvedValue(uploadedRow());
+
+      expect(await remove()).toBeNull();
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(model.update).toHaveBeenCalledTimes(1);
+      expect(model.update.mock.calls[0][0].data).toEqual({
+        restatedCalls: { [THIRD_KEY]: 0 },
+      });
+    });
+
+    test("A call already taken off is not sent again", async () => {
+      model.findUnique.mockResolvedValue(
+        rowWithTwoValues({
+          restatedCalls: { [THIRD_KEY]: 0, [FOURTH_KEY]: 255.5 },
+        }),
+      );
+
+      expect(await remove()).toBe("already retracted");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(model.update).not.toHaveBeenCalled();
+    });
+
+    test("The first call is left to its own retraction", async () => {
+      model.findUnique.mockResolvedValue(rowWithTwoValues());
+
+      expect(await remove({ callId: "CALfirst" })).toBeNull();
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(model.update).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ["no conversion for the click", null],
+      ["a conversion that never uploaded", { uploadedAt: null }],
+      ["a click already retracted", { retractRequestedAt: new Date() }],
+    ])("%s has nothing to take back", async (_name, overrides) => {
+      model.findUnique.mockResolvedValue(
+        overrides === null ? null : rowWithTwoValues(overrides),
+      );
+
+      expect(await remove()).toBeNull();
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(model.update).not.toHaveBeenCalled();
+    });
+
+    test("A rejected restatement is reported as failed and keeps the call at $0", async () => {
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      model.findUnique.mockResolvedValue(rowWithTwoValues());
+      mockAdjustmentApi(
+        jsonResponse({ error: { message: "bad" } }, false, 400),
+      );
+
+      expect(await remove()).toBe("failed");
+
+      expect(model.update).toHaveBeenCalledTimes(1);
+      expect(model.update.mock.calls[0][0].data.restatedCalls[THIRD_KEY]).toBe(
+        0,
+      );
+    });
+
+    test("Validate-only checks the restatement and stores nothing", async () => {
+      model.findUnique.mockResolvedValue(rowWithTwoValues());
+      mockAdjustmentApi();
+
+      expect(await remove({ validateOnly: true })).toBe("validated");
+
+      expect(JSON.parse(fetchMock.mock.calls[1][1].body).validateOnly).toBe(
+        true,
+      );
+      expect(model.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe("restateClickConversion", () => {
     test("A click flagged a bad lead is not restated", async () => {
       model.findUnique.mockResolvedValue(
         uploadedRow({ retractRequestedAt: new Date() }),
+      );
+
+      const result = await restateClickConversion({
+        gclid: GCLID,
+        startTime: THIRD_CALL_START,
+        value: 745,
+        callId: "CALthird",
+      });
+
+      expect(result).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(model.update).not.toHaveBeenCalled();
+    });
+
+    test("A call flagged a bad lead can't have its value added back", async () => {
+      model.findUnique.mockResolvedValue(
+        uploadedRow({
+          restatedValue: "255.50",
+          restatedCalls: {
+            "2026-09-25T09:10:11-04:00": 0,
+            "2026-09-27T15:00:00-04:00": 255.5,
+          },
+        }),
       );
 
       const result = await restateClickConversion({

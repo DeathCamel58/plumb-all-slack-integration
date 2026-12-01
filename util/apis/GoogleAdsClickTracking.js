@@ -218,6 +218,16 @@ export async function restateClickConversion({
   // both carry it in the same form, unlike their call id field names.
   const callKey = toEventTimestamp(startTime);
   const callLabel = callId || callKey;
+
+  // A call flagged a bad lead is kept at $0 in restatedCalls (a value of 0 is
+  // never restated otherwise), so a later webhook for it can't add it back
+  if (row.restatedCalls && row.restatedCalls[callKey] === 0) {
+    console.log(
+      `GoogleAds: gclid=${gclid} call ${callLabel} was flagged a bad lead in Slack — not restating its $${value}`,
+    );
+    return false;
+  }
+
   const restatedCalls = { ...(row.restatedCalls ?? {}), [callKey]: value };
   const total =
     Math.round(
@@ -262,4 +272,85 @@ export async function restateClickConversion({
   }
 
   return result;
+}
+
+/**
+ * Takes a bad lead's value back off its click's conversion.
+ *
+ * Only the click's first qualifying call holds a conversion. A later call's
+ * value is added onto that conversion by restateClickConversion, so flagging
+ * the later call means restating the conversion without its share. The call
+ * is then kept at $0 in restatedCalls, which stops a later webhook for it
+ * from adding the value back. A bad first call is retracted outright instead,
+ * through its own conversion row, so it isn't handled here.
+ *
+ * @param {object} params
+ * @param {string} params.gclid
+ * @param {string} params.startTime - The bad call's start_time
+ * @param {string} params.callId - CallRail call id of the bad call
+ * @param {boolean} [params.validateOnly] - Ask Google to check the restatement without applying it
+ * @returns {Promise<"removed"|"validated"|"already retracted"|"failed"|null>}
+ *   null when this call has no value on the click's conversion
+ */
+export async function removeCallValueFromClick({
+  gclid,
+  startTime,
+  callId,
+  validateOnly = false,
+}) {
+  const row = await prisma.googleAdsClickConversion.findUnique({
+    where: { gclid },
+  });
+  // The first call's conversion is retracted whole; a retracted click has no
+  // value left to take back
+  if (
+    !row?.uploadedAt ||
+    row.transactionId === callId ||
+    row.retractRequestedAt
+  ) {
+    return null;
+  }
+
+  const callKey = toEventTimestamp(startTime);
+  const restatedCalls = { ...(row.restatedCalls ?? {}) };
+  const removed = Number(restatedCalls[callKey] ?? 0);
+  if (callKey in restatedCalls && removed === 0) return "already retracted";
+
+  restatedCalls[callKey] = 0;
+  const total =
+    Math.round(
+      Object.values(restatedCalls).reduce((sum, v) => sum + Number(v), 0) * 100,
+    ) / 100;
+
+  const restate = (dryRun) =>
+    uploadConversionAdjustment({
+      gclid,
+      conversionDateTime: row.conversionDateTime,
+      adjustedValue: total,
+      orderId: row.transactionId ?? undefined,
+      validateOnly: dryRun,
+    });
+
+  if (validateOnly) {
+    if (removed === 0) return null;
+    return (await restate(true)) === true ? "validated" : "failed";
+  }
+
+  // Stored first, so the value can't come back while Google is being told
+  await prisma.googleAdsClickConversion.update({
+    where: { gclid },
+    data: { restatedCalls },
+  });
+  if (removed === 0) return null;
+
+  console.log(
+    `GoogleAds: Taking call ${callId}'s $${removed} off gclid=${gclid}, restating its conversion to $${total}`,
+  );
+  if ((await restate(false)) !== true) return "failed";
+
+  await prisma.googleAdsClickConversion.update({
+    where: { gclid },
+    data: { restatedValue: total, restatedAt: new Date() },
+  });
+  return "removed";
 }

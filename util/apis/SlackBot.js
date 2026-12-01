@@ -1748,6 +1748,7 @@ async function markCallRailPostBadLead(
   const conversionTexts = result.conversions.map(({ label, status }) => {
     const statusText = {
       retracted: "retracted",
+      removed: "taken off the click's conversion",
       validated: "checked by Google but *not* retracted (dry run)",
       pending: "not retracted yet; retrying hourly",
       "already retracted": "already retracted",

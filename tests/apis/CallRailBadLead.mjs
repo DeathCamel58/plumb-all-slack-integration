@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 const sentryMock = { captureException: jest.fn() };
 const markCallNotALeadMock = jest.fn();
 const uploadConversionAdjustmentMock = jest.fn();
+const removeCallValueFromClickMock = jest.fn();
 const clickModel = {
   findFirst: jest.fn(),
   findMany: jest.fn(),
@@ -30,6 +31,9 @@ jest.unstable_mockModule("../../util/apis/CallRail.js", () => ({
 }));
 jest.unstable_mockModule("../../util/apis/GoogleAdsConversions.js", () => ({
   uploadConversionAdjustment: uploadConversionAdjustmentMock,
+}));
+jest.unstable_mockModule("../../util/apis/GoogleAdsClickTracking.js", () => ({
+  removeCallValueFromClick: removeCallValueFromClickMock,
 }));
 
 const { callIdFromCallRailMessage, markCallBadLead, retryPendingRetractions } =
@@ -67,6 +71,7 @@ beforeEach(() => {
   clickModel.updateMany.mockResolvedValue({ count: 1 });
   assetModel.updateMany.mockResolvedValue({ count: 1 });
   versionModel.findMany.mockResolvedValue([]);
+  removeCallValueFromClickMock.mockResolvedValue(null);
 });
 
 describe("callIdFromCallRailMessage", () => {
@@ -219,6 +224,91 @@ describe("markCallBadLead", () => {
         status: "retracted",
       },
     ]);
+  });
+
+  describe("a repeat call on a click", () => {
+    const repeatCall = {
+      id: "updated",
+      gclid: "Cj0-click",
+      start_time: "2026-10-30T10:00:00.000-04:00",
+    };
+
+    test("has its value taken back off the click's conversion", async () => {
+      const callId = nextCallId();
+      markCallNotALeadMock.mockResolvedValue(repeatCall);
+      removeCallValueFromClickMock.mockResolvedValue("removed");
+
+      const result = await markCallBadLead({ callId, trigger: "x reaction" });
+
+      expect(removeCallValueFromClickMock).toHaveBeenCalledWith({
+        gclid: "Cj0-click",
+        startTime: "2026-10-30T10:00:00.000-04:00",
+        callId,
+        validateOnly: false,
+      });
+      expect(result.conversions).toEqual([
+        { label: "repeat-call value", status: "removed" },
+      ]);
+    });
+
+    test("a click with nothing to take back adds nothing to the result", async () => {
+      markCallNotALeadMock.mockResolvedValue(repeatCall);
+
+      const result = await markCallBadLead({
+        callId: nextCallId(),
+        trigger: "x reaction",
+      });
+
+      expect(result.conversions).toEqual([]);
+    });
+
+    test("validate-only mode is passed on", async () => {
+      process.env.GOOGLE_ADS_RETRACTION_VALIDATE_ONLY = "true";
+      markCallNotALeadMock.mockResolvedValue(repeatCall);
+      removeCallValueFromClickMock.mockResolvedValue("validated");
+
+      const result = await markCallBadLead({
+        callId: nextCallId(),
+        trigger: "x reaction",
+      });
+
+      expect(removeCallValueFromClickMock.mock.calls[0][0].validateOnly).toBe(
+        true,
+      );
+      expect(result.conversions[0].status).toBe("validated");
+    });
+
+    test("a failure is reported, not thrown, and doesn't stop the other retractions", async () => {
+      const callId = nextCallId();
+      markCallNotALeadMock.mockResolvedValue(repeatCall);
+      removeCallValueFromClickMock.mockRejectedValue(new Error("db down"));
+      assetModel.findFirst.mockResolvedValue({
+        callId,
+        gclid: "Cj0-click",
+        conversionDateTime: "2026-10-30T10:00:00-04:00",
+        uploadedAt: new Date("2026-10-30T14:01:00Z"),
+        retractRequestedAt: null,
+        retractedAt: null,
+        version: 1,
+      });
+      uploadConversionAdjustmentMock.mockResolvedValue(true);
+
+      const result = await markCallBadLead({ callId, trigger: "x reaction" });
+
+      expect(sentryMock.captureException).toHaveBeenCalled();
+      expect(result.conversions).toEqual([
+        { label: "call-asset value", status: "retracted" },
+        { label: "repeat-call value", status: "failed" },
+      ]);
+    });
+
+    test("a call CallRail returned no click for is left alone", async () => {
+      markCallNotALeadMock.mockResolvedValue({ id: "updated" });
+
+      await markCallBadLead({ callId: nextCallId(), trigger: "x reaction" });
+
+      expect(removeCallValueFromClickMock).not.toHaveBeenCalled();
+    });
   });
 
   test("a call without a conversion (no click, or a repeat call) only changes CallRail", async () => {
