@@ -11,6 +11,8 @@ const usersInfoMock = jest.fn();
 const postEphemeralMock = jest.fn();
 const viewsOpenMock = jest.fn();
 const textCustomerMock = jest.fn();
+const callEmployeeThenCustomerMock = jest.fn();
+const getOrAssignEmployeeNumberMock = jest.fn();
 const uploadV2Mock = jest.fn();
 
 jest.unstable_mockModule("@slack/bolt", () => ({
@@ -46,8 +48,8 @@ jest.unstable_mockModule("../../util/apis/WebsiteContact.js", () => ({
   deliverWebsiteContact: jest.fn(),
 }));
 jest.unstable_mockModule("../../util/apis/Twilio.js", () => ({
-  callEmployeeThenCustomer: jest.fn(),
-  getOrAssignEmployeeNumber: jest.fn(),
+  callEmployeeThenCustomer: callEmployeeThenCustomerMock,
+  getOrAssignEmployeeNumber: getOrAssignEmployeeNumberMock,
   returnAssignedPhoneNumbers: jest.fn(),
   textCustomer: textCustomerMock,
   unassignNumber: jest.fn(),
@@ -259,6 +261,92 @@ describe("contact posts with photos", () => {
     );
 
     expect(uploadV2Mock).not.toHaveBeenCalled();
+  });
+});
+
+describe("outbound calls and texts to a number that can't be read", () => {
+  const command = handlers["slack-COMMAND"];
+  const res = () => ({ send: jest.fn() });
+  const slash = (name, text) => ({
+    body: { command: name, text, user_id: "U1" },
+  });
+
+  beforeEach(() => {
+    profileGetMock.mockResolvedValue({
+      ok: true,
+      profile: { phone: "+15555550999" },
+    });
+  });
+
+  test("/dial refuses it instead of placing a call", async () => {
+    const response = res();
+
+    await command(slash("/dial", "555-1234"), response);
+
+    expect(response.send).toHaveBeenCalledWith(
+      expect.stringContaining("the phone number looked invalid"),
+    );
+    expect(callEmployeeThenCustomerMock).not.toHaveBeenCalled();
+    expect(postMessageMock).not.toHaveBeenCalled();
+  });
+
+  test("/dial still places a call for a good number", async () => {
+    postMessageMock.mockResolvedValue({ ts: "1.1" });
+    getOrAssignEmployeeNumberMock.mockResolvedValue({
+      phoneNumber: "+15550001111",
+    });
+    callEmployeeThenCustomerMock.mockResolvedValue("CA123");
+    const response = res();
+
+    await command(slash("/dial", "(404) 555-0123"), response);
+
+    expect(callEmployeeThenCustomerMock).toHaveBeenCalledWith(
+      "+15555550999",
+      "+14045550123",
+      "1.1",
+    );
+    expect(response.send).toHaveBeenCalledWith(
+      "Calling you and connecting to customer...",
+    );
+  });
+
+  test("the new call form refuses it too", async () => {
+    await handleInteractivity({
+      body: {
+        payload: {
+          type: "view_submission",
+          user: { id: "U1" },
+          trigger_id: "T1",
+          view: {
+            callback_id: "new_outbound_call_modal",
+            state: {
+              values: {
+                new_outbound_call_number: {
+                  new_outbound_call_number_action: { value: "12345" },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    expect(callEmployeeThenCustomerMock).not.toHaveBeenCalled();
+    const { view } = viewsOpenMock.mock.calls[0][0];
+    expect(view.callback_id).toBe("new_outbound_call_failure_modal");
+    expect(view.blocks[0].text.text).toContain("looked invalid");
+  });
+
+  test("/sms refuses it instead of sending a text", async () => {
+    const response = res();
+
+    await command(slash("/sms", "555-1234 hello"), response);
+
+    expect(textCustomerMock).not.toHaveBeenCalled();
+    expect(postMessageMock).not.toHaveBeenCalled();
+    expect(response.send).toHaveBeenCalledWith(
+      expect.stringContaining("the phone number looked invalid"),
+    );
   });
 });
 

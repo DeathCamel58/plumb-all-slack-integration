@@ -983,15 +983,25 @@ export async function callEmployeeThenCustomer(
   customerPhoneNumber,
   slackTs,
 ) {
+  // toE164 returns null for a number it can't read, and dialling "null" would
+  // ring the employee's phone for nothing
+  const customerE164 = toE164(customerPhoneNumber);
+  const employeeE164 = toE164(employeePhoneNumber);
+  if (!customerE164 || !employeeE164) {
+    throw new Error(
+      `Twilio: Cannot place call, unparseable phone number "${customerE164 ? employeePhoneNumber : customerPhoneNumber}"`,
+    );
+  }
+
   // Put the customer number + Slack message id in query params so your webhook can see them
   const twimlUrl = new URL(`${process.env.WEB_URL}/twilio/bridge`);
-  twimlUrl.searchParams.set("to", toE164(customerPhoneNumber));
+  twimlUrl.searchParams.set("to", customerE164);
 
   const assignedTwilioNumber =
     await getOrAssignEmployeeNumber(employeePhoneNumber);
 
   const call = await client.calls.create({
-    to: toE164(employeePhoneNumber),
+    to: employeeE164,
     from: assignedTwilioNumber.phoneNumber,
     url: twimlUrl.toString(),
     method: "POST",
@@ -1007,8 +1017,8 @@ export async function callEmployeeThenCustomer(
   );
 
   PostHog.logOutboundCall({
-    customerPhone: toE164(customerPhoneNumber),
-    employeePhone: toE164(employeePhoneNumber),
+    customerPhone: customerE164,
+    employeePhone: employeeE164,
     twilioNumber: assignedTwilioNumber.phoneNumber,
     callSid: call.sid,
   }).catch((e) => {

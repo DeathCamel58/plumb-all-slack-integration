@@ -762,10 +762,9 @@ async function startOutboundCallFlow({
     };
   }
 
-  let customerPhoneNumber = rawCustomerNumber;
-  try {
-    customerPhoneNumber = toE164(rawCustomerNumber);
-  } catch (error) {
+  // toE164 returns null for a number it can't read
+  const customerPhoneNumber = toE164(rawCustomerNumber);
+  if (!customerPhoneNumber) {
     return {
       ok: false,
       userMessage:
@@ -884,10 +883,9 @@ async function startOutboundSmsFlow({
     };
   }
 
-  let customerPhoneNumber = rawCustomerNumber;
-  try {
-    customerPhoneNumber = toE164(rawCustomerNumber);
-  } catch (error) {
+  // toE164 returns null for a number it can't read
+  const customerPhoneNumber = toE164(rawCustomerNumber);
+  if (!customerPhoneNumber) {
     return {
       ok: false,
       userMessage:

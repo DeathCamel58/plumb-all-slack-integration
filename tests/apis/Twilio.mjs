@@ -518,6 +518,22 @@ describe("Twilio", () => {
     });
   });
 
+  describe("callEmployeeThenCustomer with a number that can't be read", () => {
+    test.each([
+      ["customer", "555-1234", "+15550001111"],
+      ["employee", "+15553334444", "not a number"],
+    ])(
+      "rejects an unreadable %s number without calling anyone",
+      async (_who, customer, employee) => {
+        await expect(
+          Twilio.callEmployeeThenCustomer(employee, customer, "1.1"),
+        ).rejects.toThrow("unparseable phone number");
+
+        expect(callsCreateMock).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   describe("outbound calls the customer doesn't answer", () => {
     function afterDialRequest(status) {
       return {
