@@ -188,6 +188,16 @@ app.post("/callrail/:WEBHOOK_TYPE", (req, res) => {
  * Handles a new Jobber Authorization Code, sets it in the config, then exits
  */
 app.get("/jobber/authorize", (req, res) => {
+  const code = req.query.code;
+  if (typeof code !== "string" || code === "") {
+    return res.status(400).send("Missing authorization code");
+  }
+  // Only the link we posted to Slack carries the matching state
+  if (!Jobber.consumeAuthorizationState(req.query.state)) {
+    console.warn("Web: Rejected a Jobber authorization with an unknown state");
+    return res.status(403).send("Unexpected authorization");
+  }
+
   res.sendStatus(200);
 
   // Process Request
@@ -199,7 +209,8 @@ app.get("/jobber/authorize", (req, res) => {
       return console.error(err);
     }
 
-    let result = data.replace(oldAuthCode, req.query.code);
+    // A function, so `$` sequences in the code aren't read as replacements
+    let result = data.replace(oldAuthCode, () => code);
 
     // Write data into a new file
     fs.writeFileSync(`${file}2`, result, "utf8");
@@ -209,15 +220,13 @@ app.get("/jobber/authorize", (req, res) => {
       fs.unlinkSync(file);
       fs.renameSync(`${file}2`, file);
     } else {
+      // The values involved are secrets, so they stay out of the log
       console.error(
-        "Web: ERROR: New file is empty. Dumping variables and arguments to assist with debugging.",
+        "Web: ERROR: New .env file is empty, so the Jobber authorization code was not saved.",
       );
-      console.info(`\toldAuthCode:\t${oldAuthCode}`);
-      console.info(`\treq.query.code:\t${req.query.code}`);
-      console.info(`\tdata:\t${data}`);
     }
   });
-  process.env.JOBBER_AUTHORIZATION_CODE = req.query.code;
+  process.env.JOBBER_AUTHORIZATION_CODE = code;
 
   Jobber.getRefreshToken();
 

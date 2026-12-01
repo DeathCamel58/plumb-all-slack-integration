@@ -181,6 +181,32 @@ export function waitForEvent(eventName, emitter) {
 
 let waitingForAuthorization = false;
 
+// The `state` sent with the authorization link in Slack. Jobber returns it
+// with the code, which proves the redirect answers a link we sent.
+let pendingAuthorizationState = null;
+
+/**
+ * Checks the `state` Jobber returned with an authorization code against the
+ * one in the link we sent. A match is used up, so the link works once.
+ * @param {unknown} state The `state` query parameter of the redirect
+ * @returns {boolean} Does it match the link we're waiting on?
+ */
+export function consumeAuthorizationState(state) {
+  if (!pendingAuthorizationState || typeof state !== "string") return false;
+
+  const expected = Buffer.from(pendingAuthorizationState, "utf8");
+  const received = Buffer.from(state, "utf8");
+  if (
+    expected.length !== received.length ||
+    !crypto.timingSafeEqual(expected, received)
+  ) {
+    return false;
+  }
+
+  pendingAuthorizationState = null;
+  return true;
+}
+
 /**
  * Sends a message to slack that the user can click on to get authorization
  * @returns {Promise<void>}
@@ -190,6 +216,7 @@ export async function requestAuthorization() {
     let redirect_URI = `${process.env.WEB_URL}/jobber/authorize`;
     redirect_URI = encodeURIComponent(redirect_URI);
     let STATE = crypto.randomBytes(16).toString("hex");
+    pendingAuthorizationState = STATE;
     let message = `Error from the call bot. *Super technical error code*: :robot_face::frowning::thumbsdown:\nI\'ve lost my access to Jobber and I need some help.\nI need an admin in Jobber to click on --><https://api.getjobber.com/api/oauth/authorize?client_id=${process.env.JOBBER_CLIENT_ID}&redirect_uri=${redirect_URI}&state=${STATE}|this link><-- and click \`ALLOW ACCESS\`.`;
     events.emit(
       "slackbot-send-message",

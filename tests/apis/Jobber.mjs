@@ -16,10 +16,16 @@ jest.unstable_mockModule("@sentry/node", () => ({
   captureMessage: jest.fn(),
 }));
 jest.unstable_mockModule("../../util/events.js", () => ({
-  default: { emit: jest.fn(), on: jest.fn() },
+  default: { emit: jest.fn(), on: jest.fn(), once: jest.fn() },
 }));
 
-const { makeRequest, saveNewToken } = await import("../../util/apis/Jobber.js");
+const eventsMock = (await import("../../util/events.js")).default;
+const {
+  makeRequest,
+  saveNewToken,
+  requestAuthorization,
+  consumeAuthorizationState,
+} = await import("../../util/apis/Jobber.js");
 
 const TOKEN_URL = "https://api.getjobber.com/api/oauth/token";
 
@@ -114,5 +120,43 @@ describe("Jobber token refresh", () => {
       "utf8",
     );
     expect(fsMock.renameSync).toHaveBeenCalledWith("test.env2", "test.env");
+  });
+});
+
+describe("Jobber authorization state", () => {
+  /** Asks for authorization and returns the state in the link sent to Slack */
+  function linkState() {
+    const waiting = requestAuthorization();
+    const message = eventsMock.emit.mock.calls.find(
+      ([name]) => name === "slackbot-send-message",
+    )[1];
+    return { waiting, state: /state=([0-9a-f]+)/.exec(message)[1] };
+  }
+
+  /** Fires the event the authorization route emits, ending the wait */
+  async function finishAuthorization(waiting) {
+    eventsMock.once.mock.calls.at(-1)[1]({});
+    await waiting;
+  }
+
+  test("accepts the state from the link we sent, once", async () => {
+    const { waiting, state } = linkState();
+
+    expect(consumeAuthorizationState(state)).toBe(true);
+    expect(consumeAuthorizationState(state)).toBe(false);
+    await finishAuthorization(waiting);
+  });
+
+  test("rejects a missing, wrong or non-string state", async () => {
+    const { waiting, state } = linkState();
+
+    expect(consumeAuthorizationState(undefined)).toBe(false);
+    expect(consumeAuthorizationState("")).toBe(false);
+    expect(consumeAuthorizationState("abc")).toBe(false);
+    expect(consumeAuthorizationState(state.replace(/.$/, "z"))).toBe(false);
+    expect(consumeAuthorizationState([state])).toBe(false);
+    // A wrong attempt doesn't use up the real one
+    expect(consumeAuthorizationState(state)).toBe(true);
+    await finishAuthorization(waiting);
   });
 });
