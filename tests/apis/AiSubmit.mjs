@@ -158,7 +158,9 @@ describe("handleAiSubmission", () => {
     expect(text).toContain("=== New AI Dispatch ===");
     expect(text).toContain("Water heater is leaking");
     expect(text).toContain("12 Peachtree St, Atlanta, GA");
-    expect(text).toContain("Source: Dispatch AI");
+    expect(text).not.toContain("Source");
+    expect(text).not.toContain("Dispatch AI");
+    expect(contact.source).toBe("Dispatch AI");
   });
 
   test("Trello and PostHog are told about the contact once it's posted", async () => {

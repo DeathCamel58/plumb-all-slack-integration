@@ -179,7 +179,8 @@ function buildContact(v) {
   if (phone && !contact.phone) {
     lines.push(`Phone, as given: ${neutralizeSlackMarkup(phone)}`);
   }
-  lines.push(`Source: ${contact.source}`);
+  // The source stays on the contact (PostHog records it) but isn't shown in
+  // the Slack post; staff don't need it
   contact.message = lines.join("\n");
 
   return contact;
