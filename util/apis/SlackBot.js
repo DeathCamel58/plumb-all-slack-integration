@@ -29,6 +29,12 @@ import {
 
 const slackCallChannelName = process.env.SLACK_CHANNEL || "calls";
 
+/**
+ * File types staff may attach to a text in the Slack modals. `mov` is what an
+ * iPhone records; Twilio accepts it as video/quicktime.
+ */
+const MMS_FILE_TYPES = ["jpg", "jpeg", "png", "gif", "mp4", "mov", "pdf"];
+
 const app = new Slack.App({
   signingSecret: process.env.SLACK_SIGNING_SECRET || "",
   token: process.env.SLACK_TOKEN || "",
@@ -2184,7 +2190,7 @@ async function interactivity(req) {
                     element: {
                       type: "file_input",
                       action_id: "send_text_modal_file_action",
-                      filetypes: ["jpg", "jpeg", "png", "gif", "mp4", "pdf"],
+                      filetypes: MMS_FILE_TYPES,
                       max_files: 1,
                     },
                     label: {
@@ -2332,7 +2338,7 @@ async function interactivity(req) {
                     element: {
                       type: "file_input",
                       action_id: "new_outbound_sms_file_action",
-                      filetypes: ["jpg", "jpeg", "png", "gif", "mp4", "pdf"],
+                      filetypes: MMS_FILE_TYPES,
                       max_files: 1,
                     },
                     label: {
