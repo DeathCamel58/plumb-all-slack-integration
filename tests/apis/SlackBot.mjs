@@ -745,6 +745,20 @@ describe("phone numbers posted in a Yelp lead's thread", () => {
     delete process.env.SLACK_CALL_LOGS;
     postMessageMock.mockResolvedValue({ ok: true });
     historyMock.mockResolvedValue({ messages: [yelpLead] });
+    listChannelsMock.mockResolvedValue({
+      channels: [{ name: "calls", id: CALLS }],
+    });
+  });
+
+  test("doesn't look up threads outside the contacts channel", async () => {
+    await handleEvent(
+      reply("Customer sent their number: (404) 555-0123", {
+        channel: "C0OTHER",
+      }),
+    );
+
+    expect(historyMock).not.toHaveBeenCalled();
+    expect(postMessageMock).not.toHaveBeenCalled();
   });
 
   test("replies in the thread with Call and Text buttons for the number", async () => {

@@ -1078,6 +1078,14 @@ async function offerYelpLeadPhone(event) {
   }
 
   try {
+    // Yelp leads are only posted in the contacts channel. Looking up the
+    // thread's first message anywhere else is pointless, and fails in channels
+    // the bot can't read the history of (Slack answers channel_not_found).
+    const contactsChannelId = await resolveChannelId(slackCallChannelName);
+    if (event.channel !== contactsChannelId) {
+      return;
+    }
+
     const lead = await fetchMessage(event.channel, event.thread_ts);
     if (
       lead?.ts !== event.thread_ts ||
