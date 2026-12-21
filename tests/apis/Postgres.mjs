@@ -289,13 +289,42 @@ describe("quoteCreateUpdate", () => {
     expect(args.where).toEqual({ id: "quote-1" });
   });
 
-  test("rethrows a conflict on any other field", async () => {
-    prismaMock.quote.upsert.mockRejectedValue(uniqueViolation('"quoteNumber"'));
+  test("recovers when the duplicate names the quote number's index and this quote now exists", async () => {
+    prismaMock.quote.upsert.mockRejectedValue(
+      uniqueIndexViolation("quotes_pk"),
+    );
+    prismaMock.quote.findUnique.mockResolvedValue({ id: "quote-1" });
+
+    await quoteCreateUpdate(mockQuote);
+
+    expect(prismaMock.quote.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "quote-1" } }),
+    );
+    const args = prismaMock.quote.update.mock.calls[0][0];
+    expect(args.where).toEqual({ id: "quote-1" });
+    expect(args.data.id).toBeUndefined();
+  });
+
+  test("rethrows a quote number held by a different quote", async () => {
+    prismaMock.quote.upsert.mockRejectedValue(
+      uniqueIndexViolation("quotes_pk"),
+    );
+    prismaMock.quote.findUnique.mockResolvedValue(null);
 
     await expect(quoteCreateUpdate(mockQuote)).rejects.toMatchObject({
       code: "P2002",
     });
     expect(prismaMock.quote.update).not.toHaveBeenCalled();
+  });
+
+  test("rethrows a conflict on any other field", async () => {
+    prismaMock.quote.upsert.mockRejectedValue(uniqueViolation('"title"'));
+
+    await expect(quoteCreateUpdate(mockQuote)).rejects.toMatchObject({
+      code: "P2002",
+    });
+    expect(prismaMock.quote.update).not.toHaveBeenCalled();
+    expect(prismaMock.quote.findUnique).not.toHaveBeenCalled();
   });
 });
 

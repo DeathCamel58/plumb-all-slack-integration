@@ -778,7 +778,18 @@ async function quoteCreateUpdate(data) {
     // Nested writes (the `connect`s above) force Prisma to emulate the upsert
     // as an update-then-create, which isn't atomic: QUOTE_CREATE and
     // QUOTE_UPDATE arriving together both miss the update and race the create.
-    if (!isUniqueConstraintOn(e, "id", "Quote_pkey")) {
+    // Postgres reports whichever unique index it checks first, so a duplicate
+    // of this same quote can name the quote number's index (`quotes_pk`)
+    // instead of the primary key. That is a race only if this quote's own row
+    // exists now; a different quote holding the number is a real conflict.
+    const concurrent =
+      isUniqueConstraintOn(e, "id", "Quote_pkey") ||
+      (isUniqueConstraintOn(e, "quoteNumber", "quotes_pk") &&
+        !!(await prisma.quote.findUnique({
+          where: { id: data.id },
+          select: { id: true },
+        })));
+    if (!concurrent) {
       throw e;
     }
     console.log(
