@@ -795,10 +795,27 @@ async function quoteCreateUpdate(data) {
     console.log(
       `Postgres: Quote ${data.id} was created concurrently, updating instead`,
     );
-    await prisma.quote.update({
-      where: { id: data.id },
-      data: { ...updateData },
-    });
+    try {
+      await prisma.quote.update({
+        where: { id: data.id },
+        data: { ...updateData },
+      });
+    } catch (updateError) {
+      if (!isUniqueConstraintOn(updateError, "quoteNumber", "quotes_pk")) {
+        throw updateError;
+      }
+      // Not a race: Jobber lets two quotes share a number (the quote was
+      // renumbered onto one that already exists), but the quote number is
+      // unique here. Save everything else and keep the number we have.
+      const { quoteNumber, ...withoutNumber } = updateData;
+      console.warn(
+        `Postgres: Quote ${data.id} now has number ${quoteNumber}, which another quote holds; saved it without the new number`,
+      );
+      await prisma.quote.update({
+        where: { id: data.id },
+        data: { ...withoutNumber },
+      });
+    }
   }
 
   // Create the necessary relations

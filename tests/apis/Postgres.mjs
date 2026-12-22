@@ -305,6 +305,29 @@ describe("quoteCreateUpdate", () => {
     expect(args.data.id).toBeUndefined();
   });
 
+  test("saves an existing quote without its number when another quote holds the new number", async () => {
+    prismaMock.quote.upsert.mockRejectedValue(
+      uniqueIndexViolation("quotes_pk"),
+    );
+    prismaMock.quote.findUnique.mockResolvedValue({ id: "quote-1" });
+    prismaMock.quote.update
+      .mockRejectedValueOnce(uniqueIndexViolation("quotes_pk"))
+      .mockResolvedValueOnce({});
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+    await quoteCreateUpdate(mockQuote);
+    warn.mockRestore();
+
+    expect(prismaMock.quote.update).toHaveBeenCalledTimes(2);
+    const [first, second] = prismaMock.quote.update.mock.calls.map(
+      ([args]) => args,
+    );
+    expect(first.data.quoteNumber).toBeDefined();
+    expect(second.where).toEqual({ id: "quote-1" });
+    expect(second.data.quoteNumber).toBeUndefined();
+    expect(second.data.title).toBe(first.data.title);
+  });
+
   test("rethrows a quote number held by a different quote", async () => {
     prismaMock.quote.upsert.mockRejectedValue(
       uniqueIndexViolation("quotes_pk"),
